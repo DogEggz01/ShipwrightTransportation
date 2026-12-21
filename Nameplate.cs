@@ -11,19 +11,13 @@ using Object = UnityEngine.Object;
 
 namespace ShipwrightAndTransport
 {
-    // ==== Plates ====
 
-    // On every plate prefab (added when the bundle loads): the plate's record, and its carved face. Every plate that
-    // exists, hanging, in a crate or in the inventory, is in Live, so the faces it shows are kept.
     internal sealed class PlateItem : MonoBehaviour
     {
         internal static readonly HashSet<PlateItem> Live = new HashSet<PlateItem>();
         internal PlateRecord Record;
-        // The face this plate shows, which PlateFaces keeps while the plate exists.
         internal string FaceKey;
 
-        // Start comes after LoadGame has run LoadModData, so a loaded plate finds its record by its instanceId; a bought
-        // plate has it already. The style is the prefab's.
         private void Start()
         {
             Live.Add(this);
@@ -41,18 +35,12 @@ namespace ShipwrightAndTransport
             if (style.FaceSlot >= materials.Length) return;
             renderer.sharedMaterials = PlateFaces.Dress(style, materials, Record.font, Record.size, Record.name);
             FaceKey = PlateFaces.Key(style.Key, Record.font, Record.size, Record.name);
-            PlateScaling.Apply(this, PlateData.CleanScale(Record.scale));
+            PlateScaling.Apply(this, PlateData.SavedScale(Record.scale));
         }
 
         private void OnDestroy() => Live.Remove(this);
     }
 
-    // A plate's size (0.1.6, B5). The game sets every loose item's transform scale back to 1 each frame
-    // (ItemRigidbody.LateUpdate), so the plate is made bigger in its parts instead: a scaled copy of its mesh (shared per
-    // style and size; the carved face's UVs unchanged), its box collider, which the game copies onto the item's physics body
-    // three physics steps after it wakes (ItemRigidbody.AddCollider: so this runs in Start, before that), its sell value
-    // (half its price, as at size 1), and its hold distance; its inventory scale shrinks by as much, so it looks as before
-    // in the inventory.
     internal static class PlateScaling
     {
         private static readonly Dictionary<string, Mesh> meshes = new Dictionary<string, Mesh>();
@@ -74,7 +62,7 @@ namespace ShipwrightAndTransport
                 var item = plate.GetComponent<ShipItem>();
                 if (item)
                 {
-                    item.value = Mathf.RoundToInt(item.value * scale);
+                    item.value = Value(item.value, scale);
                     item.inventoryScale /= scale;
                     if (scale > 1f) item.holdDistance *= scale;
                 }
@@ -82,7 +70,10 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Log.Warn("Plates: sizing a plate to " + scale + " failed; it stays size 1: " + e.Message); }
         }
 
-        // Shared per mesh and size: the hung plates and the size preview's life-size plate (LifeSizePlate) use the same copy.
+        internal static int Value(int value, float scale) => Mathf.RoundToInt(value * scale);
+
+        internal static int Value(int value, PlateRecord record) => record == null ? value : Value(value, PlateData.SavedScale(record.scale));
+
         internal static Mesh Scaled(Mesh source, float scale)
         {
             string key = source.GetInstanceID() + "/" + scale.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
@@ -98,17 +89,11 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Name plates (§9, decision 91): six prefabs from the bundle, 650-655, saved and loaded by the game itself. Shipwright
-    // keeps each plate's name, font and size in its records, found by the plate's instanceId. A renamed ship needs a new
-    // plate, so records are never rewritten, and kept: a plate may hang aboard a far ship or wait in a crate.
     internal static class Plates
     {
         internal static PlateRecord RecordOf(int instanceId) => instanceId == 0 ? null : State.Save.plates.Find(p => p.instanceId == instanceId);
 
-        // ---- Buying (§9.8) ----
-
-        // Pays the fixed price, makes the record, and puts the plate on this shipyard's documents table.
-        internal static bool Buy(Shipyard yard, ShipyardInfo info, PlateStyle style, string fontAsset, int size, float scale, int shipIndex)
+        internal static bool Buy(Shipyard yard, PlateStyle style, string fontAsset, int size, float scale, int shipIndex)
         {
             var prefab = PlateBundle.Prefab(style);
             if (!prefab) { Notify.Show("Name plates are\nnot available."); return false; }
@@ -133,23 +118,15 @@ namespace ShipwrightAndTransport
             return true;
         }
 
-        // Where a bought plate stands (0.1.6, the user: "fixed spot ... fixed transform XYZ local position", "it could be place on
-        // document", "make the offset higher, so nameplate and document don't overlap, also make it show it's name outward"):
-        // upright on the documents, its bottom edge at a fixed local position in their own frame, the same at every shipyard
-        // (every documents object is turned alike, rotation 270 on x so local +z is up: the QA's spot survey, run
-        // 20261007-231040), 5 cm above them; its name toward the player, who stands at the documents to buy it. A plate already
-        // there puts the next one 8 cm behind it. No raycasting (0.1.4's table search put the plate on the order sign's spot, B2).
         internal static readonly Vector3 OnDocuments = new Vector3(0f, 0f, 0.05f);
         internal const float StackStep = 0.08f;
 
-        // plateBottom: how far the plate's lowest edge lies below its pivot when it stands upright (its mesh, at its size).
         internal static void TableSpot(Transform documents, float plateBottom, out Vector3 position, out Quaternion rotation)
         {
             Vector3 viewer = Refs.observerMirror ? Refs.observerMirror.transform.position : documents.position - documents.up;
             Vector3 toPlayer = viewer - documents.position;
             toPlayer.y = 0f;
             toPlayer = toPlayer.sqrMagnitude > 0.01f ? toPlayer.normalized : Vector3.forward;
-            // The carved face is on the plate's -z side (a hung plate's +z goes into the wall): +z away from the player.
             rotation = Quaternion.LookRotation(-toPlayer, Vector3.up);
             Vector3 foot = documents.TransformPoint(OnDocuments);
             int before = 0;
@@ -162,14 +139,9 @@ namespace ShipwrightAndTransport
             position = foot + Vector3.up * plateBottom - toPlayer * (StackStep * before);
         }
 
-        // A standing plate's lowest edge below its pivot: from its mesh's bounds on its local y, at its size.
         internal static float BottomOf(Mesh mesh, float scale) => mesh ? (mesh.bounds.extents.y - mesh.bounds.center.y) * scale : 0.25f * scale;
     }
 
-    // Where the plates are sold (§9.10; the user, 2026-11-01: "make nameplate only sold in it's region, so each region 2, and add
-    // a toggle option that after visiting each region, you can unlock the nameplate and can buy it at other region"): a shipyard
-    // sells its own region's two; with [Plates] Unlock visited regions on, also those of every region visited. A visit is to a
-    // shipyard (the user: "you need to visit shipyard to consider visited"): its documents looked at, or the board opened there.
     internal static class PlateRegions
     {
         internal const int AllRegions = 0b111;
@@ -181,7 +153,6 @@ namespace ShipwrightAndTransport
 
         internal static int Mark(int mask, int region) => region >= 0 && region < Names.Length ? mask | (1 << region) : mask;
 
-        // The styles a shipyard of yardRegion sells, as indices into PlateData.Styles, in its order.
         internal static List<int> SoldAt(int yardRegion, int visited, bool unlock)
         {
             var sold = new List<int>();
@@ -195,8 +166,6 @@ namespace ShipwrightAndTransport
 
         internal static List<int> SoldAt(Shipyard yard) => SoldAt(yard.region, State.Save.visitedRegions, UnlockVisited);
 
-        // Marks the shipyard's region (Shipyard.region) visited. Called every frame the documents are looked at, so the name is
-        // looked up only for a new region. Any shipyard counts, one a mod adds too: it is in its region all the same.
         internal static void Visit(Shipyard yard)
         {
             if (!yard || State.Off) return;
@@ -208,20 +177,9 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== PlateData ====
-
-    // A plate style (assets\plates\plates.json → styles, made by BuildTools\make_plates.py; SPEC.md §9): its prefab
-    // in the bundle (decision 91), the material slot of its face, the face canvas and the text box on it, the base font
-    // size, and where the picture's camera stands. A style with brass letters also has their material slot and their
-    // rectangle on the face canvas (x, y, width, height in canvas pixels, top-down), which their cutout quad covers. An
-    // oval plate also keeps the name's ink inside an ellipse centred on the box (its half-width and half-height in canvas
-    // pixels; 0 for none). Width and Height are the plate's own in metres at plate size 1 (plates.json's size, its mesh's
-    // bounds), shown on the page (the size preview). The rest of the plate (mesh, materials, item settings) is in the bundle,
-    // made by UJSM_AuthoringProject's TransportPlateBuilder.
     internal sealed class PlateStyle
     {
         internal string Key, Title;
-        // The region that sells it (§9.10): Shipyard.region and PortRegion alike, 0 Al'Ankh, 1 Emerald, 2 Aestrin.
         internal int Region;
         internal int PrefabIndex, FaceSlot, CanvasWidth, CanvasHeight, BasePixels;
         internal int LettersSlot = -1;
@@ -233,7 +191,6 @@ namespace ShipwrightAndTransport
         internal bool BrassLetters => LettersSlot >= 0 && LettersRect != null;
     }
 
-    // A font (§9.6). LabelScale sizes its button label against Immortal's, so the six labels look alike (the mockup's).
     internal sealed class PlateFont
     {
         internal string Button, Asset;
@@ -242,15 +199,15 @@ namespace ShipwrightAndTransport
 
     internal static class PlateData
     {
-        // Font sizes; 24 since 0.1.6 (B4: 16 before). The largest size that fits the name still caps it (PlateFaces).
         internal const int MinSize = 1, MaxSize = 24, DefaultSize = 10;
 
-        // Plate sizes (0.1.6, B5, the user's steps): 0.8 to 1.5 by 0.1, then 2 to 5 by 0.5. 1 is the plate as it was before
-        // 0.1.6; the price and the sell value scale with it.
-        internal static readonly float[] Scales = { 0.8f, 0.9f, 1f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f };
+        internal static readonly float[] Scales =
+        {
+            0.8f, 0.9f, 1f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2f,
+            2.2f, 2.4f, 2.6f, 2.8f, 3f, 3.2f, 3.4f, 3.6f, 3.8f, 4f, 4.2f, 4.4f, 4.6f, 4.8f, 5f,
+        };
         internal const int DefaultScaleStep = 2;
 
-        // The step nearest a saved size; a missing, zero or broken one is 1.
         internal static int ScaleStep(float scale)
         {
             if (float.IsNaN(scale) || scale <= 0f) return DefaultScaleStep;
@@ -262,23 +219,17 @@ namespace ShipwrightAndTransport
 
         internal static float CleanScale(float scale) => Scales[ScaleStep(scale)];
 
-        // "0.8", "1", "1.5", "2.5", "5" (the page's value).
+        internal static float SavedScale(float scale) =>
+            float.IsNaN(scale) || scale <= 0f ? Scales[DefaultScaleStep] : Mathf.Clamp(scale, Scales[0], Scales[Scales.Length - 1]);
+
         internal static string ScaleText(float scale) => CleanScale(scale).ToString("0.#", CultureInfo.InvariantCulture);
 
-        // The plate's real size at a plate size, width by height to the centimetre: "0.80 × 0.19 m" (the size preview; the user:
-        // "currently there is no way to know how big the nameplate are"). times: the sign between them, for a font without "×".
         internal static string SizeText(PlateStyle style, float scale, string times = " × ")
         {
             float k = CleanScale(scale);
             return (style.Width * k).ToString("0.00", CultureInfo.InvariantCulture) + times + (style.Height * k).ToString("0.00", CultureInfo.InvariantCulture) + " m";
         }
 
-        // As plates.json gives them (a host test compares the two), in the page list's order: each region's two plates
-        // together, the new design first, then Shipwright and Storage's (the user, 2026-10-28: "so each region have 2
-        // nameplate", "Six rows, one page"). The new Al'Ankh's letters are carved only, the new Aestrin's and Emerald's carved
-        // and covered in brass; Shipwright and Storage's three are carved only, as they were there. Round 8's text rooms (the
-        // user: "if there is space, make the allowed font bigger", then "A"): every font's letters at least 5 mm from each
-        // edge and ornament (BuildTools\text_room.py measured them).
         internal static readonly PlateStyle[] Styles =
         {
             new PlateStyle
@@ -351,25 +302,16 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== PlateBundle ====
-
-    // The name plates' AssetBundle (decision 91), made by UJSM_AuthoringProject's TransportPlateBuilder: the six plate
-    // prefabs at 650-655 (650-652 the new designs, 653-655 Shipwright and Storage's three, round 7), and each face's carving
-    // inputs (its wood, and the ornaments), readable. It loads once, at
-    // start-up, from the plugin's assets folder. The prefabs join the game's prefab list when PrefabsDirectory starts, so
-    // the game saves, loads and spawns plates like its own items; a save with plates needs the mod.
     internal static class PlateBundle
     {
         internal const string FileName = "dogeggz.shipwrighttransport.assets";
         private static AssetBundle bundle;
         private static readonly Dictionary<int, GameObject> prefabs = new Dictionary<int, GameObject>();
         private static readonly Dictionary<string, byte[]> inputs = new Dictionary<string, byte[]>();
-        // The bundle's own copies of the Standard shader, read as it loads (UseGameShader).
         private static readonly HashSet<Shader> bundleShaders = new HashSet<Shader>();
 
         internal static bool Loaded => prefabs.Count == PlateData.Styles.Length;
 
-        // The game's own Standard shader, once UseGameShader has found it.
         internal static Shader GameStandard { get; private set; }
 
         internal static void Load(string pluginDirectory)
@@ -392,14 +334,6 @@ namespace ShipwrightAndTransport
 
         internal static GameObject Prefab(PlateStyle style) => prefabs.TryGetValue(style.PrefabIndex, out var prefab) ? prefab : null;
 
-        // The fog (the user, 2026-10-11: a plate stayed sharp while the rest of her faded into it). The game draws its fog
-        // with Unity's built-in fog, which each shader has compiled in or not. The bundle carries its own compiled copy of
-        // Unity's Standard shader, built in a project with no foggy scene, so Unity kept none of its fog code. So every plate
-        // material on Standard takes the game's own Standard, read from a vanilla prefab's material (Shader.Find("Standard")
-        // may return the bundle's copy of the same name), keeping its keywords and its render queue (a shader change resets
-        // the queue; the Aestrin anchor and the brass letters are cut out at 2450). The carved faces and letters copy the
-        // prefab's materials, so they follow. Runs at each game start, before any plate exists; after the first it finds
-        // them switched and says nothing.
         internal static void UseGameShader(PrefabsDirectory directory)
         {
             try
@@ -409,7 +343,6 @@ namespace ShipwrightAndTransport
                 Shader game = null;
                 string from = null;
                 var list = directory.directory ?? new GameObject[0];
-                // The lowest index first: the game's own items, before any other mod's.
                 for (int i = 0; i < list.Length && !game; i++)
                 {
                     if (!list[i] || list[i].GetComponent<PlateItem>()) continue;
@@ -443,7 +376,6 @@ namespace ShipwrightAndTransport
                         if (material.renderQueue != queue) material.renderQueue = queue;
                         switched++;
                     }
-                    // The same shader object as the game item's, not just one of the same name.
                     if (material.shader && material.shader.GetInstanceID() == game.GetInstanceID()) same++;
                 }
                 if (same < materials.Count)
@@ -454,7 +386,6 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Log.Error("Plates: switching to the game's Standard shader failed: " + e); }
         }
 
-        // The plate prefabs' materials whose shader is named Standard (the bundle's copy, or the game's once switched).
         private static List<Material> StandardMaterials()
         {
             var materials = new List<Material>();
@@ -465,7 +396,6 @@ namespace ShipwrightAndTransport
             return materials;
         }
 
-        // Grows the game's list to hold 650-655, keeping what the game and other mods put in it.
         internal static void Register(PrefabsDirectory directory)
         {
             if (!directory || prefabs.Count == 0) return;
@@ -487,8 +417,6 @@ namespace ShipwrightAndTransport
             directory.directory = list;
         }
 
-        // A face's carving inputs at canvas size, top-down: the wood as RGBA, the ornaments as one byte a pixel. Null when
-        // missing (a style without ornaments has none).
         internal static byte[] FaceWood(PlateStyle style) => Input(style.Key + "-face-wood", style, false);
 
         internal static byte[] Ornaments(PlateStyle style) => style.Ornaments ? Input(style.Key + "-ornaments", style, true) : null;
@@ -526,8 +454,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Before PrefabsDirectory.Start fills its item list from the prefab list. The plates take the game's Standard shader
-    // from the list's own items first.
     [HarmonyPatch(typeof(PrefabsDirectory), "Start")]
     internal static class PlateRegistrationPatch
     {
@@ -539,15 +465,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== PlateFaces ====
-
-    // Carved faces (§9.5): the name drawn from the game font's glyphs into a mask, combined with the style's ornaments,
-    // carved into the style's wood on a worker thread, and uploaded on the main thread. The wood and ornaments come from
-    // the bundle. A style with brass letters (SPEC.md §9.5, step 11) also gets the name alone, cut to the letters' rectangle,
-    // as the alpha of its letters material, a cutout of 'metal gold' over the carved name. A face, and its materials
-    // (copies of the prefab's face and letters materials), is shared by every plate with the same style, font, size and
-    // name; they show the plain wood and no letters until the carving is ready. Faces no plate and no picture uses are
-    // let go, since each holds two canvas-sized textures.
     internal static class PlateFaces
     {
         private sealed class Face
@@ -555,7 +472,7 @@ namespace ShipwrightAndTransport
             internal Material Material, Letters;
             internal Texture2D Albedo, Normal, LettersTexture;
             internal volatile bool Carved, Failed;
-            // RGBA bytes bottom-up, as the texture's own data lies (Upload), made on the worker thread.
+            internal bool Dropped, Skipped;
             internal byte[] AlbedoBytes, NormalBytes, LettersBytes;
             internal int Width, Height, LettersWidth, LettersHeight;
             internal bool Handed;
@@ -568,9 +485,6 @@ namespace ShipwrightAndTransport
 
         internal static string Key(string style, string font, int size, string name) => style + "|" + font + "|" + size + "|" + name;
 
-        // A plate's materials (the prefab's, which the caller has checked hold the face slot) with its face, and its
-        // letters if the style has them, put in their slots; carves the face first if needed. The plates hung and the
-        // plate page's picture both dress their materials here.
         internal static Material[] Dress(PlateStyle style, Material[] materials, string fontAsset, int size, string name)
         {
             bool letters = style.BrassLetters && style.LettersSlot < materials.Length;
@@ -580,18 +494,20 @@ namespace ShipwrightAndTransport
             return materials;
         }
 
-        // template: the prefab's face material, plain wood; lettersTemplate: its letters material, clear (null: none).
         private static Face FaceFor(PlateStyle style, Material template, Material lettersTemplate, string fontAsset, int size, string name)
         {
             string key = Key(style.Key, fontAsset, size, name);
-            if (!faces.TryGetValue(key, out var face) || !face.Material)
+            bool made = !faces.TryGetValue(key, out var face) || !face.Material;
+            if (made)
             {
                 face = new Face();
                 faces[key] = face;
-                // Without a template, the game's Standard shader (the fog: PlateBundle.UseGameShader).
                 face.Material = template ? new Material(template) : new Material(PlateBundle.GameStandard ? PlateBundle.GameStandard : Shader.Find("Standard"));
                 face.Material.name = "Shipwright plate face " + key;
                 if (lettersTemplate) face.Letters = new Material(lettersTemplate) { name = "Shipwright plate letters " + key };
+            }
+            if (made || Restarts(face))
+            {
                 try { Start(face, style, fontAsset, size, name); }
                 catch (Exception e)
                 {
@@ -604,7 +520,28 @@ namespace ShipwrightAndTransport
             return face;
         }
 
-        // Runs done once the face is carved and on its material, or once carving it failed; at once if it already is.
+        private static bool Restarts(Face face)
+        {
+            lock (carves)
+            {
+                bool again = face.Skipped;
+                face.Dropped = face.Skipped = false;
+                return again;
+            }
+        }
+
+        internal static void Drop(string key)
+        {
+            if (key == null || !faces.TryGetValue(key, out var face) || face.Carved) return;
+            foreach (var plate in PlateItem.Live) if (plate && plate.FaceKey == key) return;
+            lock (carves) face.Dropped = true;
+        }
+
+        private static bool Skips(Face face)
+        {
+            lock (carves) return face.Skipped = face.Dropped;
+        }
+
         internal static void WhenDone(PlateStyle style, string fontAsset, int size, string name, Action done)
         {
             if (!faces.TryGetValue(Key(style.Key, fontAsset, size, name), out var face) || face.Handed) { done(); return; }
@@ -621,9 +558,7 @@ namespace ShipwrightAndTransport
             int w = style.CanvasWidth, h = style.CanvasHeight;
             int px = style.BasePixels;
             reusedAt = Time.unscaledTime;
-            // The name's render is read back here (it needs the main thread); turned into the mask on the worker.
             byte[] rendered = font ? NameMask(font, name, style, size, Reused, out px) : null;
-            // The ornaments are at canvas size (the bundle's check), cached and only read here.
             var ornaments = PlateBundle.Ornaments(style);
             bool letters = face.Letters;
             float sigma = Carving.BlurSigma(px, PlateData.Font(fontAsset).StrokeWeight);
@@ -632,6 +567,7 @@ namespace ShipwrightAndTransport
             if (letters) { face.LettersWidth = style.LettersRect[2]; face.LettersHeight = style.LettersRect[3]; }
             QueueCarve(_ =>
             {
+                if (Skips(face)) { Reused.Give(rendered); return; }
                 try
                 {
                     CarveFace(rendered, woodRgba, ornaments, w, h, sigma, letters ? style.LettersRect : null, Reused, out byte[] albedo, out byte[] normal, out byte[] lettersBytes);
@@ -644,11 +580,6 @@ namespace ShipwrightAndTransport
             });
         }
 
-        // Steps 3-7 and 11 of §9.5 for one face, on the worker thread (and in the host tests): the name's render (bottom-up RGBA, as
-        // read back; null for none) made the mask, the brass letters cut from the name alone (lettersRect, null for none) before the
-        // ornaments join the mask, then the carving; each output bottom-up, as the texture takes it (Upload). With a pool, every array
-        // comes from it, and may be longer than this face needs (only its first width x height pixels, or the letters' rectangle, are
-        // the face's; Upload copies just those), and the render and the mask go back to it; without, new arrays of the face's size.
         internal static void CarveFace(byte[] rendered, byte[] wood, byte[] ornaments, int w, int h, float sigma, int[] lettersRect, Carving.Pool pool,
             out byte[] albedo, out byte[] normal, out byte[] letters)
         {
@@ -674,16 +605,9 @@ namespace ShipwrightAndTransport
             BottomUp(normal, w, h);
         }
 
-        // The carving's arrays, reused (the performance review's "After the changes", outputs\shipwright_perf_review\REPORT.md; the
-        // user's "Yes, reuse all (B)", 2026-11-15): each carve made about 32 MB of new arrays at the largest plate (the render read
-        // back, the mask, the blur's two buffers, the face's albedo, normal map and letters), and Mono's heap grew by them. A face's
-        // own arrays go back once uploaded (Tick). Let go 30 s after their last use, so nothing is kept for good.
         private static readonly Carving.Pool Reused = new Carving.Pool();
         private static float reusedAt;
 
-        // One face carved at a time, on one worker. Each carve holds about 25 MB of canvas-sized arrays while it runs, and a load or a
-        // page with several plates started them all at once: six faces grew the Mono heap by about 150 MB, which Mono never gives back
-        // (the performance review of 2026-11-14, outputs\shipwright_perf_review\REPORT.md, item 2b).
         private static readonly Queue<WaitCallback> carves = new Queue<WaitCallback>();
         private static bool carving;
 
@@ -708,14 +632,11 @@ namespace ShipwrightAndTransport
                     if (carves.Count == 0) { carving = false; return; }
                     carve = carves.Dequeue();
                 }
-                // Each carve catches its own errors; this keeps the queue going should one still escape.
                 try { carve(null); }
                 catch (Exception e) { Log.Error("Plates: a carving failed: " + e); }
             }
         }
 
-        // Every frame: uploads a finished face and hands it out, one a frame (each texture's upload and mipmaps take a few ms of the
-        // main thread: six finished faces made one 56 ms frame, REPORT.md item 2c); now and then lets unused faces go.
         internal static void Tick()
         {
             foreach (var face in faces.Values)
@@ -743,7 +664,6 @@ namespace ShipwrightAndTransport
                     }
                     catch (Exception e) { face.Failed = true; Log.Error("Plates: uploading a face failed: " + e); }
                 }
-                // Upload copied them into the textures; only this face held them (the worker is done with them once Carved is set).
                 Reused.Give(face.AlbedoBytes);
                 Reused.Give(face.NormalBytes);
                 Reused.Give(face.LettersBytes);
@@ -760,15 +680,10 @@ namespace ShipwrightAndTransport
             {
                 nextEviction = Time.unscaledTime + 10f;
                 Evict();
-                // Only the free arrays go (one in use comes back later and waits for the next time): the room stays in Mono's heap
-                // for the game's other uses.
                 if (Time.unscaledTime - reusedAt > 30f) Reused.Clear();
             }
         }
 
-        // Top-down RGBA turned bottom-up in place (Unity's row 0 is the bottom), on the worker thread; the same array is returned.
-        // It was a Color32[] copy of each canvas (the code review, 2026-10-28, moved it to the worker): the bytes now go into the
-        // texture as they are (Upload), with no second and third copy of each face (REPORT.md item 2b).
         internal static byte[] BottomUp(byte[] rgba, int width, int height)
         {
             int stride = width * 4;
@@ -782,8 +697,6 @@ namespace ShipwrightAndTransport
             return rgba;
         }
 
-        // The name's render, read back bottom-up as RGBA bytes, into mask (at least width x height long) as the top-down mask of its
-        // red channel (on the worker thread too).
         internal static byte[] MaskOf(byte[] rgba, int width, int height, byte[] mask)
         {
             for (int y = 0; y < height; y++)
@@ -792,8 +705,6 @@ namespace ShipwrightAndTransport
             return mask;
         }
 
-        // To a texture with mipmaps: the bottom-up RGBA bytes copied into its top level as they are (SetPixels32 took the same bytes as
-        // Color32), the mipmaps made from it by Apply. Nothing reads it back, so the CPU copy is dropped.
         private static Texture2D Upload(byte[] rgba, int width, int height, bool linear)
         {
             var texture = new Texture2D(width, height, TextureFormat.RGBA32, true, linear);
@@ -804,19 +715,20 @@ namespace ShipwrightAndTransport
             return texture;
         }
 
-        // A face is kept while a plate (in the world, a crate or the inventory) or the plate page's picture shows it,
-        // or while it is being carved, and for 10 seconds after its last use.
+        private static readonly HashSet<string> used = new HashSet<string>();
+        private static readonly List<string> gone = new List<string>();
+
         private static void Evict()
         {
             if (faces.Count == 0) return;
-            var used = new HashSet<string>();
+            used.Clear();
+            gone.Clear();
             foreach (var plate in PlateItem.Live) if (plate && plate.FaceKey != null) used.Add(plate.FaceKey);
             if (PlatePreview.ShownKey != null) used.Add(PlatePreview.ShownKey);
-            var gone = new List<string>();
             foreach (var pair in faces)
             {
                 var face = pair.Value;
-                if (used.Contains(pair.Key) || !face.Handed || Time.unscaledTime - face.LastUse < 10f) continue;
+                if (used.Contains(pair.Key) || !face.Handed && !face.Skipped || Time.unscaledTime - face.LastUse < 10f) continue;
                 if (face.Albedo) Object.Destroy(face.Albedo);
                 if (face.Normal) Object.Destroy(face.Normal);
                 if (face.LettersTexture) Object.Destroy(face.LettersTexture);
@@ -827,10 +739,6 @@ namespace ShipwrightAndTransport
             foreach (var key in gone) faces.Remove(key);
         }
 
-        // ---- The name mask (§9.5 steps 1-2) ----
-
-        // The pen moves by the advances (from 0); the ink runs from the leftmost glyph edge to the rightmost (InkLeft, InkRight,
-        // from the pen's start) and from the highest top to the lowest bottom.
         internal struct Metrics
         {
             internal float Advance, InkLeft, InkRight, InkTop, InkBottom;
@@ -866,9 +774,6 @@ namespace ShipwrightAndTransport
             return Fit(Measure(font, name, px), style) >= 1f;
         }
 
-        // The largest size, 1-24, at which the name fits its box without shrinking (§9.6). Estimated from the metrics at
-        // the base size, then checked at its own size, since glyph metrics are rounded per pixel size: the number on the
-        // page always matches the carving.
         internal static int MaxFittingSize(PlateStyle style, string fontAsset, string name)
         {
             var font = Fonts.Find(fontAsset);
@@ -882,10 +787,6 @@ namespace ShipwrightAndTransport
             return size;
         }
 
-        // The name in white on black at canvas size, fitted to the text box and centred on its ink, drawn quad by quad
-        // with the font's own material into a render texture, and read back as it lies (bottom-up RGBA bytes, in an array from pool,
-        // which may be longer; MaskOf turns it into the mask). Requests, measures and draws in one go, since the dynamic font may
-        // rebuild its texture when characters are requested.
         internal static byte[] NameMask(Font font, string name, PlateStyle style, int size, Carving.Pool pool, out int px)
         {
             int w = style.CanvasWidth, h = style.CanvasHeight;
@@ -901,59 +802,21 @@ namespace ShipwrightAndTransport
             }
             float pen = style.BoxX + style.BoxWidth / 2f - (m.InkLeft + m.InkRight) / 2f;
             float baseline = style.BoxY + style.BoxHeight / 2f + (m.InkTop + m.InkBottom) / 2f;
-            var target = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-            var previous = RenderTexture.active;
-            var read = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+            var read = TextPixels.Render(font, name, px, w, h, pen, baseline);
             try
             {
-                RenderTexture.active = target;
-                GL.Clear(true, true, Color.black);
-                GL.PushMatrix();
-                GL.LoadPixelMatrix(0, w, h, 0);
-                font.material.SetPass(0);
-                GL.Begin(GL.QUADS);
-                GL.Color(Color.white);
-                foreach (char c in name)
-                {
-                    if (!font.GetCharacterInfo(c, out CharacterInfo info, px)) continue;
-                    float x0 = pen + info.minX, x1 = pen + info.maxX;
-                    float top = baseline - info.maxY, bottom = baseline - info.minY;
-                    GL.TexCoord(info.uvTopLeft); GL.Vertex3(x0, top, 0f);
-                    GL.TexCoord(info.uvTopRight); GL.Vertex3(x1, top, 0f);
-                    GL.TexCoord(info.uvBottomRight); GL.Vertex3(x1, bottom, 0f);
-                    GL.TexCoord(info.uvBottomLeft); GL.Vertex3(x0, bottom, 0f);
-                    pen += info.advance;
-                }
-                GL.End();
-                GL.PopMatrix();
-                // Read into the texture's CPU copy; no Apply, which only sent it back to the video card (REPORT.md item 2c). The copy's
-                // bytes (RGBA32, no mipmaps: w x h x 4) go into a reused array, where GetPixels32 made a new Color32[] each time.
-                read.ReadPixels(new Rect(0, 0, w, h), 0, 0);
                 var rgba = pool.Bytes(w * h * 4);
                 NativeArray<byte>.Copy(read.GetRawTextureData<byte>(), rgba, w * h * 4);
                 return rgba;
             }
-            finally
-            {
-                RenderTexture.active = previous;
-                RenderTexture.ReleaseTemporary(target);
-                Object.Destroy(read);
-            }
+            finally { Object.Destroy(read); }
         }
     }
 
-    // ==== Carving ====
-
-    // The carving of a name into a plate's face (§9.5), on plain arrays so it can run on a worker thread and in the
-    // tests. Images are top-down (row 0 at the top), as the recipes and the mockup draw them.
     internal static class Carving
     {
         internal const float DepthDark = 0.72f, NormalStrength = 8f;
 
-        // fit = min(1, box.w × 0.94 / inkWidth, box.h × 0.9 / inkHeight); px = floor(px × fit). With an ellipse (an oval
-        // plate's half-width rx and half-height ry), also the ink's rectangle inside it: fit ≤ 1 / √((w / 2rx)² + (h / 2ry)²).
-        // Round 8: the width is the ink's, from the leftmost glyph edge to the rightmost; it was the glyphs' advances, which
-        // let a script's swashes (Alex Brush's K and Y) reach past the box, on the torii onto its pillar.
         internal static float Fit(float inkWidth, float inkHeight, float boxWidth, float boxHeight, float ellipseX = 0f, float ellipseY = 0f)
         {
             float fit = 1f;
@@ -967,13 +830,8 @@ namespace ShipwrightAndTransport
             return fit;
         }
 
-        // Font pixels for a size: base × size / 10 (each step a tenth of the default size 10).
         internal static int SizePixels(int basePixels, int size) => (int)Math.Floor(basePixels * size / 10.0);
 
-        // The largest size, 1-24, at which the name fits its box without shrinking. Glyph metrics grow with the pixel
-        // size, so they are given per font pixel. Round 8 (the user, 2026-10-28: "if there is space, make the allowed font
-        // bigger"): the search starts at the largest size; it started at 16, though Shipwright and Storage 0.1.6 let sizes
-        // go to 24, so the up arrow never passed 16.
         internal static int MaxFittingSize(int basePixels, float widthPerPixel, float inkPerPixel, float boxWidth, float boxHeight,
             float ellipseX = 0f, float ellipseY = 0f)
         {
@@ -985,7 +843,6 @@ namespace ShipwrightAndTransport
             return 1;
         }
 
-        // σ = max(1.2, px × 0.045 × strokeWeight): thin scripts carve lighter.
         internal static float BlurSigma(int fittedPixels, float strokeWeight) => Math.Max(1.2f, fittedPixels * 0.045f * strokeWeight);
 
         internal static float[] Kernel(float sigma)
@@ -1005,7 +862,6 @@ namespace ShipwrightAndTransport
 
         internal static float Depth(float mask, float blurred) => mask * Math.Min(1f, 1.6f * blurred);
 
-        // k = 1 − depthDark × depth^0.8; rgb = wood.rgb × k + (18, 10, 4) × depth.
         internal static void Albedo(byte r, byte g, byte b, float depth, out byte outR, out byte outG, out byte outB)
         {
             float k = 1f - DepthDark * (float)Math.Pow(depth, 0.8);
@@ -1014,7 +870,6 @@ namespace ShipwrightAndTransport
             outB = Clamp(b * k + 4f * depth);
         }
 
-        // The normal from h = −depth: du, dv from the neighbours (y is the row from the top); n = normalize(−du, −dv, 1).
         internal static void Normal(float left, float right, float up, float down, out byte outR, out byte outG, out byte outB)
         {
             float du = (-right - -left) * 0.5f * NormalStrength;
@@ -1028,12 +883,8 @@ namespace ShipwrightAndTransport
 
         private static byte Clamp(float v) => (byte)(v <= 0f ? 0 : v >= 255f ? 255 : (int)Math.Round(v));
 
-        // The brass letters' texture (SPEC.md §9.5, step 11): the name's mask (canvas size, top-down) cut to the letters'
-        // rectangle {x, y, width, height}, as white RGBA whose alpha is the mask; the cutout material shows the brass where
-        // the alpha passes its cutoff. Outside the canvas it is clear.
         internal static byte[] Letters(byte[] mask, int width, int height, int[] rect) => Letters(mask, width, height, rect, new byte[rect[2] * rect[3] * 4]);
 
-        // Into rgba (at least the rectangle's width x height x 4 long; every byte of that part is written).
         internal static byte[] Letters(byte[] mask, int width, int height, int[] rect, byte[] rgba)
         {
             int rx = rect[0], ry = rect[1], rw = rect[2], rh = rect[3];
@@ -1050,8 +901,6 @@ namespace ShipwrightAndTransport
             return rgba;
         }
 
-        // Steps 3-7 of §9.5. wood: RGBA top-down; mask: 0..255 top-down (the name and the ornaments, already combined by
-        // max). Out: the albedo (RGBA, alpha 255) and the normal map (RGBA, alpha 255), top-down.
         internal static void Carve(byte[] wood, byte[] mask, int width, int height, float sigma, out byte[] albedo, out byte[] normal)
         {
             albedo = new byte[width * height * 4];
@@ -1059,10 +908,6 @@ namespace ShipwrightAndTransport
             Carve(wood, mask, width, height, sigma, albedo, normal, null);
         }
 
-        // Into albedo and normal (each at least width x height x 4 long; every byte of that part is written, nothing past it), the
-        // blur's two buffers from pool (null: new ones). A reused buffer is cleared over the part used first: the blur skips rows
-        // without ink and pixels outside the mask, which a new array leaves at 0 and a reused one at the last carve's values (ghost
-        // letters of the previous name).
         internal static void Carve(byte[] wood, byte[] mask, int width, int height, float sigma, byte[] albedo, byte[] normal, Pool pool)
         {
             int count = width * height;
@@ -1072,7 +917,6 @@ namespace ShipwrightAndTransport
                 albedo[i * 4 + 3] = 255;
                 normal[i * 4] = 128; normal[i * 4 + 1] = 128; normal[i * 4 + 2] = 255; normal[i * 4 + 3] = 255;
             }
-            // Depth is 0 wherever the mask is 0, so only the mask's box plus the kernel needs blurring.
             int minX = width, minY = height, maxX = -1, maxY = -1;
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
@@ -1087,10 +931,6 @@ namespace ShipwrightAndTransport
             int x0 = Math.Max(0, minX - radius), x1 = Math.Min(width - 1, maxX + radius);
             int y0 = Math.Max(0, minY - radius), y1 = Math.Min(height - 1, maxY + radius);
             int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-            // Work whose result is known to be zero is skipped, the rest summed as before, in the same order, so the output is
-            // the same byte for byte (the code review, 2026-10-28: 1.2-2.2 times faster on the three styles; the host test
-            // compares it with the full sums): a box row without ink blurs to zeros, a zero tap adds +0, and the vertical sum
-            // is needed only where the mask is inked, since the depth is the mask times it.
             int box = bw * bh;
             var horizontal = pool != null ? pool.Floats(box) : new float[box];
             var depth = pool != null ? pool.Floats(box) : new float[box];
@@ -1140,14 +980,9 @@ namespace ShipwrightAndTransport
                     if (left != 0f || right != 0f || up != 0f || down != 0f)
                         Normal(left, right, up, down, out normal[i], out normal[i + 1], out normal[i + 2]);
                 }
-            // Given back only here, after their last use (on an error they are simply not reused).
             if (pool != null) { pool.Give(horizontal); pool.Give(depth); }
         }
 
-        // Reused arrays (PlateFaces.Reused): rented by length, the shortest free one at least that long (so it may be longer than
-        // asked for: every user stops at its own canvas's size), given back when its last user is done. At most a few free arrays
-        // of each kind are kept, the shortest let go first; an array given back twice is kept once, so two carves never share one.
-        // Any thread (the worker rents and gives back, the main thread too): one lock.
         internal sealed class Pool
         {
             private const int MaxFreeBytes = 6, MaxFreeFloats = 2;
@@ -1187,16 +1022,9 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== PlatePreview ====
-
-    // The plate page's picture (§9.7): the plate rendered on a transparent background into a texture with the map
-    // quad's aspect, by a temporary camera that sees only a free layer, lit by two lights of its own. Ambient and fog
-    // are fixed for the render and the game's own lights are kept off that layer, so the picture looks the same at
-    // any hour. The rig is active only while it renders.
     internal static class PlatePreview
     {
         private const int Width = 1024, Height = 665;
-        // The mockup's 'wide' view in Unity axes.
         private static readonly Quaternion Turn = Quaternion.AngleAxis(-2.86f, Vector3.right) * Quaternion.AngleAxis(8.02f, Vector3.up);
         private static readonly Color Ambient = new Color(0.3f, 0.29f, 0.27f);
 
@@ -1210,17 +1038,15 @@ namespace ShipwrightAndTransport
         private static int ticket;
         private static string shownStyle;
 
-        // The face the picture shows, kept by PlateFaces while the page is open.
         internal static string ShownKey;
 
-        // Draws the plate into the picture. Until a new name, font or size is carved, the picture keeps showing the
-        // last one of the same style; a new style is drawn at once, with the plain wood face, and again when carved.
         internal static void Show(Renderer picture, PlateStyle style, string fontAsset, int size, string name)
         {
             if (!picture || !Prepare()) return;
             picture.sharedMaterial = shown;
             int mine = ++ticket;
             string key = PlateFaces.Key(style.Key, fontAsset, size, name);
+            if (ShownKey != key) PlateFaces.Drop(ShownKey);
             ShownKey = key;
             var prefab = PlateBundle.Prefab(style);
             if (!prefab) return;
@@ -1233,10 +1059,10 @@ namespace ShipwrightAndTransport
             PlateFaces.WhenDone(style, fontAsset, size, name, () => { if (mine == ticket && picture) Render(style); });
         }
 
-        // The board closed: the picture's texture goes, and its face may be let go.
         internal static void Release()
         {
             ticket++;
+            PlateFaces.Drop(ShownKey);
             ShownKey = null;
             shownStyle = null;
             if (texture) texture.Release();
@@ -1302,7 +1128,6 @@ namespace ShipwrightAndTransport
             camera.allowMSAA = true;
             camera.useOcclusionCulling = false;
 
-            // The mockup's lights: a warm key from (−4, 5, −4) and a weak cool fill from (4, 1, −2), toward the plate.
             AddLight(rig.transform, "key", new Vector3(-4f, 5f, -4f), new Color(1f, 0.957f, 0.878f), 0.75f);
             AddLight(rig.transform, "fill", new Vector3(4f, 1f, -2f), new Color(0.749f, 0.831f, 1f), 0.16f);
         }
@@ -1322,7 +1147,6 @@ namespace ShipwrightAndTransport
             light.renderMode = LightRenderMode.ForcePixel;
         }
 
-        // Layers with no name are unused; the highest is taken.
         private static int FreeLayer()
         {
             for (int i = 31; i >= 8; i--)
@@ -1387,18 +1211,10 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== LifeSizePlate ====
-
-    // The size preview's life-size plate (§9.7; the user, 2026-10-28: "for preview, do 1 and 3", then "add button, button name
-    // 'Preview size'"): the plate page's choices (style, name, font, font size, plate size) as a plate standing where Buy would
-    // put it on the documents (Plates.TableSpot), while the board is put aside. Only its look: no ShipItem, no collider, never
-    // saved, so a click through it reaches the documents. Its face is the page picture's (PlatePreview.ShownKey keeps it).
     internal static class LifeSizePlate
     {
         internal const string Name = "Shipwright plate preview";
         private static GameObject plate;
-
-        internal static bool Showing => plate;
 
         internal static bool Show(Transform documents, PlateStyle style, string fontAsset, int size, string name, float scale)
         {
@@ -1439,24 +1255,14 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== BoardPlates ====
-
-    // The name plate page (§9.7, plate.json): the list becomes the styles sold here (§9.10: this region's two, and with the
-    // unlock those of the regions visited, up to all six on one page, BoardParts.Rows), and back returns to the ship. The page
-    // has the six font buttons, the plate's picture, the font size and the plate size with their arrows, "Preview size" and the
-    // plate's real size to their right, three lines, the price and Buy. Built once when it opens; a click changes only what it
-    // changes (0.1.6, B6: every click rebuilt the whole page, which flickered).
     internal sealed partial class Board
     {
         private int plateStyle;
         private string plateFont;
-        // The size asked for; the page shows the largest that fits the name, if that is smaller (§9.6).
         private int plateSize;
-        // The plate size's step in PlateData.Scales (0.1.6, B5).
         private int plateScale;
         private PlatePageParts platePage;
 
-        // What a click on the plate page changes in place.
         private sealed class PlatePageParts
         {
             internal int Index;
@@ -1466,15 +1272,9 @@ namespace ShipwrightAndTransport
             internal readonly List<Material> FontMaterials = new List<Material>();
         }
 
-        // The selectors' text and arrows at 75% of the page's price label and value (B5: two now share the old one's room).
         private const float SelectorScale = 0.75f;
-        // The selectors' centre, 0.12 left of the price's column (-0.275 until the size preview; the user: "adjust both font
-        // size and plate size adjuster left a bit, and fit new info on the right of the adjuster"), their arrows 0.125 to each side.
         private const float SelectorX = -0.155f, ArrowStep = 0.125f;
 
-        // The size preview (the user, 2026-10-28: "add button, button name 'Preview size'"; "after clicking preview button, on top
-        // keep showing notification remind player how to resume to nameplate UI"): the board's parts put aside, the life-size
-        // plate on the documents, the player free to look; a click on the documents brings the page back (DocumentsPatches).
         internal const string PreviewReminder = "Click the documents\nto go back to the\nname plate page.";
         private bool previewing;
         private float nextReminder;
@@ -1482,7 +1282,6 @@ namespace ShipwrightAndTransport
 
         internal static bool Previewing => IsOpen && Instance.previewing;
 
-        // From a ship's page: this region's first plate, Immortal, size 10, plate size 1.
         private void ShowStyles(int index)
         {
             if (!PlateBundle.Loaded) { Notify.Show("Name plates are\nnot available."); return; }
@@ -1500,7 +1299,6 @@ namespace ShipwrightAndTransport
             PlatePage(index);
         }
 
-        // The styles sold here (§9.10). One no longer sold (the toggle turned off meanwhile) gives way to the first that is.
         private void PlateList(int index)
         {
             items.Clear();
@@ -1511,7 +1309,6 @@ namespace ShipwrightAndTransport
             ShowList(BoardList.Styles, sold.IndexOf(plateStyle), false, "back", () => ShowShips(index));
         }
 
-        // A style keeps the page: the list's highlight, the size that fits and the picture change.
         private void PickStyle(int index, int style)
         {
             if (style == plateStyle) return;
@@ -1541,10 +1338,6 @@ namespace ShipwrightAndTransport
             shown.Scale = page.Text(parts.Value, "", new Vector3(SelectorX, -0.115f, 0.648f), valueScale, BoardPage.AnchorMiddleCenter, BoardPage.AlignCenter);
             page.Arrow(parts.Previous, new Vector3(SelectorX + ArrowStep, -0.115f, 0.645f), () => StepPlateScale(-1), SelectorScale);
             page.Arrow(parts.Next, new Vector3(SelectorX - ArrowStep, -0.115f, 0.645f), () => StepPlateScale(1), SelectorScale);
-            // To the selectors' right: "Preview size" beside the font size (a font button's copy, 58%), and the plate's real size
-            // beside the plate size (the user: "fit new info on the right of the adjuster"). The button's face sits 0.029 above its
-            // pivot (measured on the screen, run 20261028-231103: its centre 9.5 px above the arrows'), so its pivot is that much
-            // below the font size's row, to line up with its arrows (the user: "make the preview button align with the size adjuster").
             var preview = page.Button("Preview size", new Vector3(-0.555f, 0.02f - 0.029f, 0.639f), new Vector3(0.58f, 0.58f, 1f), StartPreview);
             var previewLabel = preview.transform.parent.Find("text");
             if (previewLabel) previewLabel.localScale = new Vector3(previewLabel.localScale.x * 0.72f, previewLabel.localScale.y * 0.72f, previewLabel.localScale.z);
@@ -1557,12 +1350,11 @@ namespace ShipwrightAndTransport
             page.MainButton("Buy", () =>
             {
                 if (!PlateRegions.SoldAt(yard).Contains(plateStyle)) { ShowPlate(index); return; }
-                if (Plates.Buy(yard, info, PlateData.Styles[plateStyle], plateFont, ShownPlateSize(index), PlateData.Scales[plateScale], index)) ShowShips(index);
+                if (Plates.Buy(yard, PlateData.Styles[plateStyle], plateFont, ShownPlateSize(index), PlateData.Scales[plateScale], index)) ShowShips(index);
             });
             UpdatePlatePage();
         }
 
-        // The font size shown: the one asked for, capped by the largest that fits the name in this style and font.
         private int ShownPlateSize(int index) => ShownPlateSize(index, out _);
 
         private int ShownPlateSize(int index, out int fits)
@@ -1571,11 +1363,17 @@ namespace ShipwrightAndTransport
             return Math.Max(PlateData.MinSize, Math.Min(plateSize, fits));
         }
 
-        // Puts the page's values, font highlight and picture in line with the choices, without rebuilding it.
         private void UpdatePlatePage()
         {
             var shown = platePage;
-            if (shown == null || !shown.Size || !shown.Metres || !shown.Picture) { Refresh(); return; }
+            if (shown == null || !shown.Size || !shown.Metres || !shown.Picture)
+            {
+                if (rebuildingPlatePage) return;
+                rebuildingPlatePage = true;
+                try { Refresh(); }
+                finally { rebuildingPlatePage = false; }
+                return;
+            }
             int size = ShownPlateSize(shown.Index);
             shown.Size.text = size.ToString();
             shown.Scale.text = PlateData.ScaleText(PlateData.Scales[plateScale]);
@@ -1588,7 +1386,6 @@ namespace ShipwrightAndTransport
             PlatePreview.Show(shown.Picture, PlateData.Styles[plateStyle], plateFont, size, Ships.NameOf(shown.Index));
         }
 
-        // The up arrow stops at the largest size that fits the name, the down arrow at 1.
         private void StepPlateSize(int step)
         {
             var shown = platePage;
@@ -1609,9 +1406,6 @@ namespace ShipwrightAndTransport
             UpdatePlatePage();
         }
 
-        // "Preview size": the board's parts hidden (its root stays active, so Update still closes it at 4 m, and Esc or the
-        // inventory key still close it), the life-size plate on the documents, the cursor let go so the player can look round
-        // it, and the reminder on top until the page comes back.
         private void StartPreview()
         {
             var shown = platePage;
@@ -1634,7 +1428,6 @@ namespace ShipwrightAndTransport
             KeepReminder();
         }
 
-        // The reminder stays: the notification's own timer, set again before it runs out.
         private void KeepReminder()
         {
             if (!previewing || Time.unscaledTime < nextReminder) return;
@@ -1642,8 +1435,6 @@ namespace ShipwrightAndTransport
             Notify.Show(PreviewReminder, 1f);
         }
 
-        // Undoes the preview: the plate, the board's parts, the reminder; with the board staying open, the cursor back too
-        // (Close leaves the cursor to its own path).
         private void EndPreview(bool boardStays)
         {
             if (!previewing) return;
@@ -1651,12 +1442,10 @@ namespace ShipwrightAndTransport
             LifeSizePlate.Hide();
             foreach (var part in putAside) if (part) part.SetActive(true);
             putAside.Clear();
-            // The reminder goes at once: a timer this short ends on the notification's next frame.
             Notify.Show(PreviewReminder, 0.001f);
             if (boardStays) MouseLook.ToggleMouseLookAndCursor(false);
         }
 
-        // A click (or R) on the documents while previewing brings the plate page back as it was, instead of what it would do.
         internal static bool ResumeFromPreview(GoPointerButton clicked)
         {
             if (!Previewing || !clicked || clicked.transform != Instance.documents) return false;
@@ -1666,8 +1455,6 @@ namespace ShipwrightAndTransport
             return true;
         }
 
-        // A copy of the page's button at 58%, its label in its own font: the TextMesh's font and its renderer's
-        // material both switch. The picked font is on the picked plate.
         private void FontButton(int i, PlateFont font, PlatePageParts shown)
         {
             var button = page.Button(font.Button, new Vector3(0.455f, 0.58f - 0.176f * i, 0.639f), new Vector3(0.58f, 0.58f, 1f), () =>
@@ -1686,7 +1473,6 @@ namespace ShipwrightAndTransport
             }
             if (label)
             {
-                // The button is squeezed alike in x and y; 0.72 keeps the long names on it.
                 float k = font.LabelScale * 0.72f;
                 label.localScale = new Vector3(label.localScale.x * k, label.localScale.y * k, label.localScale.z);
             }

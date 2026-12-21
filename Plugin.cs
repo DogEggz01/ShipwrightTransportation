@@ -18,17 +18,12 @@ using Object = UnityEngine.Object;
 
 namespace ShipwrightAndTransport
 {
-    // ==== Plugin ====
 
-    // Shipwright and Transport: ship storage, transport on paper, copies and name plates (SPEC.md). Shipwright and Storage's
-    // 0.1.x line as its own mod. It depends on no other mod; every other mod is found at run time (decision 90). It never
-    // loads beside Shipwright and Storage: both use the plate prefabs 650-652 (this mod also 653-655, Shipwright and Storage's
-    // three plates in its own bundle), the copies' save indices 1010-2039 and the parking field.
     [BepInPlugin(Guid, PluginName, Version)]
     [BepInIncompatibility(StorageGuid)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Guid = "DogEggz.ShipwrightTransport", PluginName = "Shipwright and Transport", Version = "0.2.2";
+        public const string Guid = "DogEggz.ShipwrightTransport", PluginName = "Shipwright and Transport", Version = "0.2.4";
         internal const string StorageGuid = "DogEggz.ShipwrightandStorage";
 
         internal static Plugin Instance;
@@ -51,7 +46,6 @@ namespace ShipwrightAndTransport
             UnlockVisitedPlates = Config.Bind("Plates", "Unlock visited regions", false,
                 "Off: each shipyard sells only its own region's two name plates. On: once you have visited one of a region's shipyards " +
                 "(used or looked at its documents), that region's two plates are sold at every shipyard too. Visits count whether this is on or off.");
-            // The user (2026-11-09): "Currently it's 1% of value, add option for 0.75%, 0.5%, 0.25%, 0%. default still 1%."
             CargoFeePercent = Config.Bind("Storage", "Cargo fee percent", Fees.CargoDailyPercentDefault, new ConfigDescription(
                 "The daily storage fee's cargo part: this percent of the value of the cargo stored with the ship, on top of the shipyard fee. " +
                 "1, 0.75, 0.5, 0.25 or 0. A change counts at once, for every day a ship has already been stored too.",
@@ -59,13 +53,11 @@ namespace ShipwrightAndTransport
             Log.Init(Logger, debugLog);
             PlateBundle.Load(Path.GetDirectoryName(Info.Location));
             Patch();
-            // The sailing transport's hooks (Sailing.cs): all or nothing; without them every transport goes on paper.
             Sailing.Voyages.Init(Config, harmony);
             SceneManager.sceneLoaded += OnSceneLoaded;
             Log.Info(PluginName + " " + Version + " loaded");
         }
 
-        // Class by class, so one patch that no longer fits the game doesn't stop the others.
         private static void Patch()
         {
             harmony = new Harmony(Guid);
@@ -92,7 +84,6 @@ namespace ShipwrightAndTransport
             Step(DropAreas.Tick);
         }
 
-        // The sailors steer and trim every physics step (Sailing.cs).
         private void FixedUpdate()
         {
             if (State.Off || !GameState.playing || GameState.currentlyLoading) return;
@@ -105,14 +96,12 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Log.Error("Tick failed: " + e); }
         }
 
-        // How many scene loads Shipwright's handler has seen (SceneLoadedGuard).
         internal static int ScenesHandled;
 
-        // The main scene (the one holding the save manager) loads after every plugin: the copy templates are taken there,
-        // after its Awake and before its Start (§4.3, §7.1), and the patches on other mods are applied.
         internal static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             ScenesHandled++;
+            DropAreas.Look();
             Log.Debug("scene loaded: " + scene.name + " (build index " + scene.buildIndex + ", " + mode + ")");
             if (!SaveLoadManager.instance || SaveLoadManager.instance.gameObject.scene != scene) return;
             try { CopyEngine.CaptureTemplates(); }
@@ -124,10 +113,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Unity calls every sceneLoaded handler through one multicast delegate, so a handler that throws skips every one added
-    // after it: BetterNPCBoats 0.3.0 throws on every scene load and loads before Shipwright, which then had no hull templates
-    // and no patches on other mods. When Shipwright's handler didn't run in a call that threw, it runs after the others; the
-    // order and the other handlers stay as they were, and the exception goes on to Unity's log.
     [HarmonyPatch(typeof(SceneManager), "Internal_SceneLoaded")]
     internal static class SceneLoadedGuard
     {
@@ -135,9 +120,9 @@ namespace ShipwrightAndTransport
 
         private static void Prefix(out int __state) => __state = Plugin.ScenesHandled;
 
-        private static Exception Finalizer(Exception __exception, int __state, Scene __0, LoadSceneMode __1)
+        private static void Finalizer(Exception __exception, int __state, Scene __0, LoadSceneMode __1)
         {
-            if (__exception == null || Plugin.ScenesHandled != __state) return __exception;
+            if (__exception == null || Plugin.ScenesHandled != __state) return;
             if (!reported)
             {
                 reported = true;
@@ -145,13 +130,9 @@ namespace ShipwrightAndTransport
                     "); Shipwright's runs after it, on this and every later scene load.");
             }
             Plugin.OnSceneLoaded(__0, __1);
-            return __exception;
         }
     }
 
-    // ==== Log ====
-
-    // The BepInEx log. Debug lines are written only with [Debug] Log on; before Init (the tests) nothing is written.
     internal static class Log
     {
         private static ManualLogSource source;
@@ -166,10 +147,6 @@ namespace ShipwrightAndTransport
         internal static void Error(string message) => source?.LogError(message);
     }
 
-    // ==== Notify ====
-
-    // The vanilla notification scroll. It fits 29 characters a line and 3 lines (§12); a longer text is still shown,
-    // and logged so it can be shortened.
     internal static class Notify
     {
         internal const int MaxLineLength = 29, MaxLines = 3;
@@ -177,15 +154,16 @@ namespace ShipwrightAndTransport
         internal static bool Fits(string text)
         {
             if (string.IsNullOrEmpty(text)) return true;
-            var lines = text.Split('\n');
-            if (lines.Length > MaxLines) return false;
-            foreach (var line in lines)
-                if (line.Length > MaxLineLength) return false;
+            int lines = 1, length = 0;
+            foreach (char c in text)
+            {
+                if (c != '\n') { if (++length > MaxLineLength) return false; }
+                else if (++lines > MaxLines) return false;
+                else length = 0;
+            }
             return true;
         }
 
-        // Another mod's one-line text broken at spaces into the scroll's lines (EconomyOverhaul's trade fleet refusals, §5.11); a
-        // word longer than a line stays whole, and what doesn't fit in the lines goes on the last.
         internal static string Wrap(string text)
         {
             if (string.IsNullOrEmpty(text) || text.IndexOf('\n') >= 0) return text;
@@ -209,8 +187,6 @@ namespace ShipwrightAndTransport
             else NotificationUi.instance.ShowNotification(text);
         }
 
-        // The clock's notifications, one after another for the scroll's 3 s each: a notification replaces the one showing
-        // (NotificationUi.ShowNotification), so of two transports arriving in one check only the last was read.
         private static readonly Queue<string> waiting = new Queue<string>();
         private static float nextAt;
         internal const float Seconds = 3f;
@@ -223,52 +199,35 @@ namespace ShipwrightAndTransport
 
         internal static void Tick()
         {
-            if (waiting.Count == 0 || Time.time < nextAt) return;
+            if (waiting.Count == 0 || Time.time < nextAt || Board.Previewing) return;
             Show(waiting.Dequeue());
             nextAt = Time.time + Seconds;
         }
     }
 
-    // ==== GameAccess ====
-
-    // The game's private members Shipwright uses, looked up once. A missing member is logged once and the caller gets
-    // a harmless default, so a game update degrades one feature instead of throwing.
     internal static class GameAccess
     {
         private static readonly HashSet<string> reported = new HashSet<string>();
 
         private static void Report(string member, Exception e = null)
         {
-            // The whole exception, its stack included: the message alone didn't show where AdmitShip stopped (0.1.0's test).
             if (reported.Add(member)) Log.Error("Game member not found or failed: " + member + (e != null ? " (" + e + ")" : ""));
         }
 
-        private static readonly MethodInfo CacheItems = AccessTools.Method(typeof(BoatLocalItems), "CacheItemsOnOutOfRange");
-        private static readonly MethodInfo ItemExitBoat = AccessTools.Method(typeof(ShipItem), "ExitBoat");
+        private static readonly MethodInfo CacheItems = AccessTools.Method(typeof(BoatLocalItems), "CacheItemsOnOutOfRange", Type.EmptyTypes);
+        private static readonly MethodInfo ItemExitBoat = AccessTools.Method(typeof(ShipItem), "ExitBoat", Type.EmptyTypes);
         private static readonly FieldInfo ItemStayedEmbarkCol = AccessTools.Field(typeof(ShipItem), "currentlyStayedEmbarkCol");
-        private static readonly MethodInfo AnchorRelease = AccessTools.Method(typeof(Anchor), "ReleaseAnchor");
-        private static readonly FieldInfo ItemsLoaded = AccessTools.Field(typeof(BoatLocalItems), "itemsLoaded");
-        private static readonly MethodInfo AdmitShipMethod = AccessTools.Method(typeof(Shipyard), "AdmitShip");
-        private static readonly MethodInfo MoveShipMethod = AccessTools.Method(typeof(Shipyard), "MoveShip");
+        private static readonly MethodInfo AnchorRelease = AccessTools.Method(typeof(Anchor), "ReleaseAnchor", Type.EmptyTypes);
+        private static readonly MethodInfo AdmitShipMethod = AccessTools.Method(typeof(Shipyard), "AdmitShip", new[] { typeof(GameObject) });
+        private static readonly MethodInfo MoveShipMethod = AccessTools.Method(typeof(Shipyard), "MoveShip", new[] { typeof(Transform), typeof(Transform), typeof(bool), typeof(bool) });
         private static readonly FieldInfo YardCurrentShip = AccessTools.Field(typeof(Shipyard), "currentShip");
         private static readonly FieldInfo HorizonCooldown = AccessTools.Field(typeof(BoatHorizon), "updateCooldown");
-        private static readonly MethodInfo HorizonDistanceCheck = AccessTools.Method(typeof(BoatHorizon), "DistanceCheck");
+        private static readonly MethodInfo HorizonDistanceCheck = AccessTools.Method(typeof(BoatHorizon), "DistanceCheck", Type.EmptyTypes);
         private static readonly FieldInfo BoatRecovered = AccessTools.Field(typeof(Recovery), "boatRecovered");
         private static readonly FieldInfo HintsInMissionUI = AccessTools.Field(typeof(Hints), "inMissionUI");
         private static readonly FieldInfo PCParent = AccessTools.Field(typeof(MissionListUI), "PCparent");
         private static readonly FieldInfo ShipyardUIRoot = AccessTools.Field(typeof(ShipyardUI), "ui");
 
-        // Packs the cargo aboard into the ship's own cache, as when she goes out of range (§5.5 step 3), and marks the cache
-        // loaded. A cache not loaded is unpacked by the game as soon as she is near the player and held still, and it holds
-        // her still while it isn't (BoatLocalItems.SafeToEnableBoatPhysics): 0.1.2 left it unloaded, so the game unpacked
-        // the cargo where she lay before she was moved, and it stayed there. UnpackWhenNear clears the mark at take-out.
-        // A cache with items not spawned yet stays as it is (a second call would replace it with what is aboard now; Store ship
-        // refuses such a ship, Storage.RefusalToStore); an empty one (HasLocalItems only means "not null") is packed again.
-        // No crate of hers holds items (refused too, Storage.FilledCrates), so every item packed is a whole: loose goods,
-        // sealed crates, empty crates and storage furniture, tools. An item that still counts as aboard her but lies in a crate
-        // off her stays with its crate (StaysWithCrate). Returns the value of the cargo packed (Storage.CargoValue), for her fees,
-        // and its weight (Weights.CargoPounds), for her speed. One method, no overload: the QA's watch (and any mod) finds it by
-        // name (an overload made AccessTools.Method ambiguous and stopped the QA plugin, run 20261030-172350).
         internal static int PackCargo(BoatLocalItems items, out float pounds)
         {
             pounds = 0f;
@@ -290,9 +249,7 @@ namespace ShipwrightAndTransport
                 else
                 {
                     CacheFrames.KeepIfPacked(index, items, items.transform.rotation);
-                    // Decision 234: the game packed her already (a voyage's end on paper): counted as the tow's quote counts her, or she
-                    // was stored with cargo worth nothing, her storage fee and next transport's speed with it.
-                    value = (int)Math.Min(int.MaxValue, (long)Storage.CargoValue(index) + Storage.CachedCargoValue(items));
+                    value = Storage.CargoAboard(index, items);
                     pounds = Weights.CargoPounds(index, items);
                 }
                 items.SetItemsLoaded(true);
@@ -301,8 +258,6 @@ namespace ShipwrightAndTransport
             return value;
         }
 
-        // Her cache holds items the game hasn't unpacked yet: it sets the cache to null once it has spawned them
-        // (BoatLocalItems.SpawnCachedItems).
         internal static bool CacheHoldsItems(BoatLocalItems items)
         {
             if (!items) return false;
@@ -310,16 +265,9 @@ namespace ShipwrightAndTransport
             return cached != null && cached.Count > 0;
         }
 
-        // An item aboard her (by its parent) stays with its crate when the crate is in the world (not packed or sunk with a
-        // ship: parent -1 or above) and doesn't count as aboard her. Vanilla's crate ExitBoat leaves its items aboard, so a
-        // crate carried or slid off her kept them, and her packing took them without it: they came back at the take-out
-        // without a crate, and since 0.39.1 the game holds such an item for good (SPEC.md §5.5, step 3).
         internal static bool StaysWithCrate(int itemParent, int herIndex, int crateId, int itemId, bool crateInWorld, int crateParent) =>
             herIndex > 0 && itemParent == herIndex && crateId != 0 && crateId != itemId && crateInWorld && crateParent >= -1 && crateParent != herIndex;
 
-        // Before her cargo is packed: each such item leaves her (LeaveShip), as NANDFixes' crate cascade does 0.2 s after a
-        // crate leaves a ship. A crate aboard another ship (or in a house) gives the item its parent, so the game packs them
-        // together there.
         private static void LeaveWithTheirCrates(int index)
         {
             var prefabs = SaveLoadManager.instance ? SaveLoadManager.instance.GetCurrentPrefabs() : null;
@@ -339,17 +287,12 @@ namespace ShipwrightAndTransport
             var names = new List<string>();
             foreach (var pair in leaving)
             {
-                // Not packed whatever ExitBoat did: CacheCurrentItems takes only items whose parent is hers.
                 LeaveShip(pair.Key, pair.Value > 0 ? pair.Value : -1);
                 names.Add(pair.Key.name);
             }
             Log.Info("Left " + leaving.Count + " item(s) in their crates off " + Ships.NameOf(index) + ", not packed with it: " + string.Join(", ", names.ToArray()) + ".");
         }
 
-        // The crate screen keeps its place on a child of the crate last opened (CrateInventoryUI.ShowInventory parents its
-        // localPosTracker to the crate) and makes a new one only while it shows: destroyed with a packed crate, the next crate
-        // opened threw (Shipwright and Storage 0.1.3's test, its GameAccess.EmptyPackedCrates). An empty crate is packed from
-        // 0.1.2, most likely the one just emptied, so the tracker leaves any crate of hers first.
         private static void FreeCrateScreen(int index)
         {
             var tracker = CrateInventoryUI.instance ? CrateUITracker?.GetValue(CrateInventoryUI.instance) as Transform : null;
@@ -365,12 +308,6 @@ namespace ShipwrightAndTransport
 
         private static readonly FieldInfo CrateUITracker = AccessTools.Field(typeof(CrateInventoryUI), "localPosTracker");
 
-        // An item leaves the ship it counts aboard for good, as the game's own OnEnterInventory makes one leave: the boarding
-        // trigger it last stood in is forgotten first (in a crate its colliders are off, so it never hears it left that trigger,
-        // and two physics steps after ExitBoat it would board her again, ShipItem.ExtraFixedUpdate); then ShipItem.ExitBoat
-        // (parent -1, out of her BoatMass, its transform under the world); then it takes the parent given (-1, or its crate's
-        // ship or house). Its crate's LateUpdate keeps it where the crate is. Shared by the store (LeaveWithTheirCrates) and the
-        // save (CopyEngine.LeaveForTheirCrates, code review R1).
         internal static void LeaveShip(SaveablePrefab prefab, int parent)
         {
             if (!prefab) return;
@@ -385,52 +322,22 @@ namespace ShipwrightAndTransport
             prefab.SetParentObject(parent);
         }
 
-        // Taken out (§5.7): her cache is to be unpacked once her horizon counts her near the player again. True when it holds
-        // items for the game to unpack.
-        internal static bool UnpackWhenNear(BoatLocalItems items)
+        internal static bool UnpackWhenNear(BoatLocalItems items) => MarkCache(items, false);
+
+        internal static bool KeepPacked(BoatLocalItems items) => MarkCache(items, true);
+
+        private static bool MarkCache(BoatLocalItems items, bool loaded)
         {
-            if (!items) return false;
-            try
-            {
-                var cached = items.GetCachedItems();
-                if (cached == null || cached.Count == 0) return false;
-                items.SetItemsLoaded(false);
-                return true;
-            }
-            catch (Exception e) { Report("BoatLocalItems.SetItemsLoaded", e); return false; }
+            if (!CacheHoldsItems(items)) return false;
+            items.SetItemsLoaded(loaded);
+            return true;
         }
 
-        // At a take-out, before her move (code review R2): the store's mark on her cache (PackCargo) is in memory only, and every
-        // load clears it (SaveableObject.Load). Unmarked, the game unpacks her cache by itself as soon as the move brings her
-        // near the player and holds her still, before the admit and before UnpackAfterSlide hands her to CrateTakeOut. Marked
-        // again, only UnpackAfterSlide lets the game unpack it, as at a take-out in the session of the store. True when her
-        // cache holds items.
-        internal static bool KeepPacked(BoatLocalItems items)
-        {
-            if (!items) return false;
-            try
-            {
-                var cached = items.GetCachedItems();
-                if (cached == null || cached.Count == 0) return false;
-                items.SetItemsLoaded(true);
-                return true;
-            }
-            catch (Exception e) { Report("BoatLocalItems.SetItemsLoaded", e); return false; }
-        }
-
-        // A set anchor released as the game releases it when it is pulled loose (Anchor.ReleaseAnchor: not set, not kinematic,
-        // its drag, its sound). True when it was set (0.1.6, B7).
         internal static bool ReleaseAnchor(Anchor anchor)
         {
             if (!anchor || !anchor.IsSet()) return false;
             try { AnchorRelease.Invoke(anchor, null); return true; }
             catch (Exception e) { Report("Anchor.ReleaseAnchor", e is TargetInvocationException t && t.InnerException != null ? t.InnerException : e); return false; }
-        }
-
-        internal static bool AreItemsLoaded(BoatLocalItems items)
-        {
-            try { return items && (bool)ItemsLoaded.GetValue(items); }
-            catch (Exception e) { Report("BoatLocalItems.itemsLoaded", e); return false; }
         }
 
         internal static bool AdmitShip(Shipyard yard, GameObject ship)
@@ -439,12 +346,6 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Report("Shipyard.AdmitShip", e is TargetInvocationException t && t.InnerException != null ? t.InnerException : e); return false; }
         }
 
-        // The game's documents click, Shipyard.ActivateDocuments, so every mod's patches on it run as when a player clicks them:
-        // AllSailsAllShipyards puts its sail list in the yard in a prefix (MoreSailwindSails adds its sails there too), and its
-        // ShowUI postfix reads that list. Calling AdmitShip alone skipped them, and the postfix threw on the yard's own list in
-        // the middle of the admit (0.1.0's take-out, the user's test, 2026-10-28; §5.7). It admits only the one boat in the area,
-        // a list the trigger fills on a later physics step: she is put in it for the call if she isn't there yet (the take-out
-        // checked the area was empty) and taken out after, so the trigger keeps it as before. True when she was admitted whole.
         internal static bool ActivateDocuments(Shipyard yard, GameObject ship)
         {
             var area = Shipyards.BoatsInArea(yard);
@@ -456,8 +357,6 @@ namespace ShipwrightAndTransport
             return GameState.currentShipyard == yard && yard.GetCurrentBoat() == ship;
         }
 
-        // Shipyard.DischargeShip's steps but its CancelOrder, which throws after an admit that stopped before ResetOrder
-        // (originalData unset): the menu closed, the camera and the mouse given back, the shipyard free.
         internal static void CloseHalfAdmit(Shipyard yard)
         {
             try
@@ -478,21 +377,12 @@ namespace ShipwrightAndTransport
             }
         }
 
-        // Shipyard.MoveShip to the release spot, at once and no longer kinematic, as DischargeShip moves her.
         internal static void ReleaseShip(Shipyard yard, Transform ship)
         {
             try { yard.StartCoroutine((IEnumerator)MoveShipMethod.Invoke(yard, new object[] { ship, yard.shipReleasePosition, false, true })); }
             catch (Exception e) { Report("Shipyard.MoveShip", e is TargetInvocationException t && t.InnerException != null ? t.InnerException : e); }
         }
 
-        // Makes the ship's horizon measure her distance now (BoatHorizon.DistanceCheck) and shows her as the game's switcher
-        // would (BoatHorizonPerformanceSwitcher: her root active while she is nearer than fullySunkDistance); its 10-20 s pause
-        // is cleared too. The horizon measures only in its Update, which returns at once while a shipyard menu is open: a ship
-        // taken out from her far parking slot stayed switched off in the menu until the player left it and came back (the
-        // user's test of 0.1.0, 2026-10-28; a new copy too, cloned with her template's far distance). Measured only within the
-        // horizon's 1 km of the player (the take-out measures her at the edit spot): a far ship (the sailing's callers) is left
-        // to the horizon's next Update, kinematic state included; measured directly, she would start its 10-20 s pause before
-        // that Update ran.
         internal static void RefreshHorizon(Component boat)
         {
             if (!boat) return;
@@ -511,14 +401,6 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Report("BoatHorizon.DistanceCheck", e is TargetInvocationException t && t.InnerException != null ? t.InnerException : e); }
         }
 
-        // A world shift (every 512 m) readies every ship, switched on or off (FloatingOriginManager.NewShift →
-        // ShiftingRigidbody.PrepareForShifting: her shifting flag, and her BoatProbes.dontUpdateVelocity where stopProbes is set),
-        // but RestoreMomentum gives that back only to a ship switched on. So a ship hidden through a shift keeps both until a shift
-        // finds her on (Shipwright and Storage's run 20261010-092446, S10): her water drag damps by a smoothed, lagging velocity
-        // (BoatProbes.FixedUpdateDrag) and BoatPhysicsSwitcher keeps her interpolation off. A stored ship lies hidden in her
-        // parking slot, and a take-out brings her to a player standing at the yard with no shift in between: players saw such
-        // ships "bouncing up and down in water" after Exit (the user, 2026-11-08). Once she is on and no shift is under way (one
-        // under way gives it back itself), this clears it the game's own way. True when it did.
         internal static bool ClearStaleShift(Component boat)
         {
             if (!boat || WorldShifting()) return false;
@@ -527,8 +409,6 @@ namespace ShipwrightAndTransport
                 var shifting = boat.GetComponent<ShiftingRigidbody>();
                 if (!shifting || !shifting.gameObject.activeInHierarchy) return false;
                 var probes = boat.GetComponent<Crest.BoatProbes>();
-                // dontUpdateVelocity alone: RestoreMomentum clears the flag at once but the probes only frames later, so a ship
-                // switched off in between keeps them stopped.
                 if (!shifting.IsShifting() && !(probes && probes.dontUpdateVelocity)) return false;
                 shifting.RestoreMomentum();
                 return true;
@@ -536,10 +416,16 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Report("ShiftingRigidbody.RestoreMomentum", e); return false; }
         }
 
-        private static readonly AccessTools.FieldRef<FloatingOriginManager, bool> ManagerShifting = AccessTools.FieldRefAccess<FloatingOriginManager, bool>("shifting");
+        private static readonly AccessTools.FieldRef<FloatingOriginManager, bool> ManagerShifting = Shifting();
 
-        // A world shift is under way (its first frame, or the manager's coroutine still running).
-        internal static bool WorldShifting() => FloatingOriginManager.ShiftingThisFrame || FloatingOriginManager.instance && ManagerShifting(FloatingOriginManager.instance);
+        private static AccessTools.FieldRef<FloatingOriginManager, bool> Shifting()
+        {
+            try { return AccessTools.FieldRefAccess<FloatingOriginManager, bool>("shifting"); }
+            catch (Exception e) { Report("FloatingOriginManager.shifting", e); return null; }
+        }
+
+        internal static bool WorldShifting() => FloatingOriginManager.ShiftingThisFrame ||
+            ManagerShifting != null && FloatingOriginManager.instance && ManagerShifting(FloatingOriginManager.instance);
 
         internal static void SetBoatRecovered()
         {
@@ -547,7 +433,6 @@ namespace ShipwrightAndTransport
             catch (Exception e) { Report("Recovery.boatRecovered", e); }
         }
 
-        // The tutorial hints start a 12 s mission hint when the mission board closes; Shipwright's board isn't one.
         internal static void ForgetMissionUI()
         {
             try { if (Hints.instance) HintsInMissionUI.SetValue(Hints.instance, false); }
@@ -573,41 +458,24 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== GameClock ====
-
-    // Game time (§4.6). Absolute hours = GameState.day × 24 + Sun.sun.globalTime; both are saved, so clocks built on
-    // them run on through sleep, time skips and save/load.
     internal static class GameClock
     {
         internal static int Day => GameState.day;
         internal static double Hours => GameState.day * 24.0 + (Sun.sun ? Sun.sun.globalTime : 0f);
 
-        // The day an absolute hour falls on, as GameState.day counts it.
         internal static int DayOf(double hours) => (int)Math.Floor(hours / 24.0);
     }
 
-    // ==== Money ====
-
-    // The fees of §4.6, in single precision as the game computes its shipyard fee. A value is in units; coins are
-    // units × the currency's rate.
     internal static class Fees
     {
-        // Mathf.RoundToInt: Math.Round on the float, halves to even.
         internal static int Round(float value) => (int)Math.Round(value);
 
-        // The vanilla shipyard fee in units (Shipyard.GetShipyardFee): price × 3.5.
         internal static int DailyUnits(int price) => Round((float)price * 3.5f);
 
         internal static int Coins(int units, float rate) => Round((float)(units * rate));
 
-        // One shipyard fee a day, in the storing shipyard's currency (decision 3).
         internal static int DailyStorage(int price, float rate) => Coins(DailyUnits(price), rate);
 
-        // Her cargo in the fees (SPEC.md §4.6, the user: "Add 15% of all item's value on ship to transportation fee, and
-        // 1% as storage fee (daily)"; 0.1.2: "change the cargo value portion in transport fee to 20%"). cargoUnits is the sum of
-        // the items' ShipItem.value aboard her, the game's base value, in the units the fees use (an item's coins are its value
-        // × the rate, as a shop's). Each share is rounded to whole units. The daily share is `[Storage] Cargo fee percent`
-        // (the user, 2026-11-09: 1%, 0.75%, 0.5%, 0.25% or 0%, 1% by default), read at each use; 1% without the config (host tests).
         internal const float CargoDailyPercentDefault = 1f, CargoTransportShare = 0.2f;
         internal static readonly float[] CargoDailyPercents = { 1f, 0.75f, 0.5f, 0.25f, 0f };
 
@@ -626,22 +494,16 @@ namespace ShipwrightAndTransport
 
         internal static int CargoTransportUnits(int cargoUnits) => Round((float)Math.Max(0, cargoUnits) * CargoTransportShare);
 
-        // A stored ship's daily fee in units: the ship's (the shipyard fee) and its cargo's share (CargoDailyPercent).
         internal static int StorageUnits(int shipUnits, int cargoUnits) => shipUnits + CargoDailyUnits(cargoUnits);
 
-        // No storage fee at a trade office's wharf (SPEC.md §5.12; the user, 2026-11-16: "Storage fee, cleaning and repair in shipyard
-        // is free in office wharf"; EconomyOverhaul makes the cleaning and repair free there itself). By the yard a ship is stored at,
-        // so it holds while the wharf is lost and not yet emptied (Wharves.MoveOut starts the paid days at the main yard).
         internal static bool FreeStorage(ShipyardInfo info) => info != null && info.Wharf;
 
         internal static bool FreeStorage(string shipyard) => FreeStorage(Shipyards.ByName(shipyard));
 
-        // Midnights passed: storing and collecting on the same day is free (decision 30).
         internal static int StorageDays(int today, int dayStored) => Math.Max(0, today - dayStored);
 
         internal static int StorageDue(int days, int daily) => (int)Math.Min(int.MaxValue, Math.Max(0L, (long)days * daily));
 
-        // Half the ship's value in local coins, paid when ordering (decision 13). The price is in gold, worth 0.006 a unit.
         internal static int BuildingFee(int price, float rate)
         {
             float half = (float)price * 0.5f;
@@ -649,10 +511,6 @@ namespace ShipwrightAndTransport
             return Round(local / 0.006f);
         }
 
-        // A stored copy's sale (SPEC.md §5.10; the user, 2026-10-31: "sell the boat for 80% of it's value in local currency",
-        // her cargo "Sold with her at 80%", her storage fee "Taken from the sale"): 80% of her price (gold, 0.006 a unit, as
-        // BuildingFee) and of her cargo's value, each in local coins; what the player gets is that less the fee due, and a
-        // negative sum is what the player pays.
         internal const float SaleShare = 0.8f;
 
         internal static int SaleShip(int price, float rate) => Round(SaleShare * ((float)Math.Max(0, price) / 0.006f) * rate);
@@ -662,8 +520,6 @@ namespace ShipwrightAndTransport
         internal static int SaleNet(int ship, int cargo, int due) =>
             (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, (long)ship + cargo - due));
 
-        // Units per metre of length per mile, in the ordering shipyard's currency (SPEC.md §6; the user, 2026-10-29:
-        // "Normal = 0.6 x length", "Other shipyard = 0.8 x length"; the tow's two legs 1 × length, as first given).
         internal const float NormalPerMetre = 0.6f, OtherYardPerMetre = 0.8f, TowPerMetre = 1f;
 
         internal static int TransportUnits(float lengthM, int miles, float perMetre)
@@ -672,24 +528,16 @@ namespace ShipwrightAndTransport
             return Round(perMile * miles);
         }
 
-        // With her cargo: 20% of its value on top of the ship's units (a transport, or a tow's tow leg).
         internal static int TransportFee(float lengthM, int miles, int cargoUnits, float rate, float perMetre) =>
             Coins(TransportUnits(lengthM, miles, perMetre) + CargoTransportUnits(cargoUnits), rate);
 
-        // A tow's tug leg, the tug's run to her: her length × the miles, no cargo share ("tug run to ship: RoundToInt(lengthM ×
-        // miles) × rateOrigin").
         internal static int TugFee(float lengthM, int miles, float rate) => Coins(TransportUnits(lengthM, miles, TowPerMetre), rate);
 
-        // Fixed at the starting rates, whatever the day's rates: 15 Gold Lions' worth (decision 62). By currency index.
         internal static readonly int[] PlatePrice = { 550, 4750, 1250, 15 };
 
-        // A plate's price at its size (0.1.6, the user: "make plate price scale as plate size"): the fixed price × the size,
-        // rounded half up, at least 1. In decimal, the size to one place (0.9f is 0.8999…, which made 15 × 0.9 round down).
         internal static int PlatePriceAt(int currency, float scale) =>
             Math.Max(1, (int)Math.Round(PlatePrice[currency] * Math.Round((decimal)PlateData.CleanScale(scale), 1), MidpointRounding.AwayFromZero));
 
-        // Transport speed (decisions 24, 27): 0.7 × the hull speed 1.34 × √(length in feet). A boat under 32 ft rides a
-        // 100 ft carrier, so she makes its speed; her fee still uses her own length.
         internal const float FeetPerMetre = 3.28084f, CarriedBelowMetres = 9.75f;
 
         internal static float TransportKnots(float lengthM)
@@ -698,13 +546,6 @@ namespace ShipwrightAndTransport
             return 0.7f * 1.34f * (float)Math.Sqrt(feet);
         }
 
-        // Loaded, slower (the user, 2026-10-30: "If no weight it's as current. The more it load the slower it gets"). The game's
-        // sails push a hull with a force (Sail.ApplyForce, ForceMode.Force) and the water's drag slows it by k·v³ + 2k·v whatever
-        // its mass (Crest's BoatProbes, ForceMode.Acceleration; HullDrag), so at a steady speed v³ goes as 1 ÷ mass, and its
-        // linear parts a little more: the knots × (M ÷ (M + cargo))^0.37, M her own mass (Weights.ShipMass), at least half. The
-        // exponent as sailed (SPEC.md §6.1, the probe run 20261030-195201: the Cog, Sanbuq and Brig empty and loaded, 0.36-0.40,
-        // 0.372 fitted; the user: "Yes, use 0.37"; ⅓ before). A boat a carrier takes isn't slowed; no cargo, or no mass
-        // measured (a record from before 0.1.2), keeps the speed.
         internal const float SlowestLoadFactor = 0.5f;
         internal const double LoadExponent = 0.37;
 
@@ -716,7 +557,6 @@ namespace ShipwrightAndTransport
 
         internal static double SeaHours(int miles, float knots) => knots > 0f ? miles / (double)knots : 0.0;
 
-        // "10 days at sea"; under a day, hours (§10.3).
         internal static string AtSea(double hours)
         {
             if (hours < 24.0)
@@ -728,7 +568,6 @@ namespace ShipwrightAndTransport
             return days + (days == 1 ? " day at sea" : " days at sea");
         }
 
-        // "3 days", or hours under a day; whole days rounded down (§10.3, the building page).
         internal static string Remaining(double hours)
         {
             if (hours < 24.0)
@@ -741,14 +580,12 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // The player's money, as the vanilla shipyard handles it.
     internal static class Money
     {
         internal static readonly string[] Names = { "Al'Ankh Lions", "Emerald Dragons", "Aestrin Crowns", "Gold Lions" };
         internal static readonly string[] Short = { "Lions", "Dragons", "Crowns", "Gold" };
         internal static readonly float[] StartingRates = { 0.22f, 1.9f, 0.5f, 0.006f };
 
-        // Today's rate (CurrencyMarket.currentPrices; EconomyOverhaul writes its own rates there).
         internal static float Rate(int currency)
         {
             var market = CurrencyMarket.instance;
@@ -756,10 +593,8 @@ namespace ShipwrightAndTransport
                 ? market.currentPrices[currency] : StartingRates[currency];
         }
 
-        // The board writes amounts without separators ("1879").
         internal static string Amount(int amount) => amount.ToString(CultureInfo.InvariantCulture);
 
-        // Like Shipyard.ConfirmOrder: refuse when short, else take the coins, play the sound and write the day log.
         internal static bool Pay(int currency, int amount)
         {
             if (amount < 0 || PlayerGold.currency == null) return false;
@@ -770,7 +605,6 @@ namespace ShipwrightAndTransport
             return true;
         }
 
-        // A sale's coins (SPEC.md §5.10): added with Pay's sound and day log.
         internal static void Receive(int currency, int amount)
         {
             if (amount <= 0 || PlayerGold.currency == null) return;
@@ -779,7 +613,6 @@ namespace ShipwrightAndTransport
             if (DayLogs.instance) DayLogs.instance.dayLogs[currency].LogTransaction(amount, TransactionCategory.boat);
         }
 
-        // Gives back what Pay took when the step it paid for fails.
         internal static void Refund(int currency, int amount)
         {
             if (amount <= 0 || PlayerGold.currency == null) return;
@@ -788,10 +621,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== Ports ====
-
-    // The game's ports (Port.ports, in the main scene, so always loaded). Entries can be null, and port 7 is a test port
-    // beside Neverdin that would otherwise be "nearest" there; it is skipped, as EconomyOverhaul skips it.
     internal static class Ports
     {
         internal const int TestPort = 7;
@@ -803,7 +632,6 @@ namespace ShipwrightAndTransport
                 if (port && port.portIndex != TestPort) yield return port;
         }
 
-        // On the sea's plane (a far port lies km under the sea).
         internal static Port Nearest(Vector3 position)
         {
             Port best = null; float bestDistance = float.MaxValue;
@@ -824,17 +652,12 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== Shipyards ====
-
-    // A shipyard, known by the name of the port nearest its documents (§4.6).
     internal sealed class ShipyardInfo
     {
         internal readonly string Name;
-        internal readonly int Currency;       // Shipyard.region: 0 Lions, 1 Dragons, 2 Crowns
-        internal readonly int[] Builds;       // the hulls it builds, by save index (decision 10)
-        internal readonly bool OldChronian;   // exists only with Old Chronian (decision 31)
-        // A trade office's wharf (EconomyOverhaul's; SPEC.md §5.12): the shipyard of its region that takes its ships when the wharf is
-        // lost (the user, 2026-11-14: "Moved to the main shipyard"). Null for every other shipyard.
+        internal readonly int Currency;
+        internal readonly int[] Builds;
+        internal readonly bool OldChronian;
         internal readonly string Main;
         internal bool Wharf => Main != null;
 
@@ -852,12 +675,7 @@ namespace ShipwrightAndTransport
             new ShipyardInfo("Fort Aestrin", 2, new[] { 40, 50 }, false),
             new ShipyardInfo("Dragon Cliffs", 1, new[] { 90, 80 }, false),
             new ShipyardInfo("Kicia Bay", 1, new[] { 70 }, false),
-            // Old Chronian's FORT shipyard: storage and transport only (decision 16).
             new ShipyardInfo("Chronos", 2, new int[0], true),
-            // EconomyOverhaul's trade office wharves (SPEC.md §5.12): storage and transport on paper only (the user's Q29: "Only paper
-            // transport and storage."), each present only while its wharf stands (Wharves). Named by its port, paid in its region's
-            // coin as its yard charges (Shipyard.region), with its region's shipyard for when it is lost. Always in the table, so a
-            // ship's record that names one is still read when the wharf is gone.
             new ShipyardInfo("Oasis", 0, new int[0], false, "Gold Rock City"),
             new ShipyardInfo("Serpent Isle", 1, new int[0], false, "Dragon Cliffs"),
             new ShipyardInfo("Firefly Grotto", 2, new int[0], false, "Fort Aestrin"),
@@ -870,10 +688,8 @@ namespace ShipwrightAndTransport
             return null;
         }
 
-        // In the game now: Chronos only with Old Chronian, a trade office's wharf only while it stands (asked again as play goes on).
         internal static bool Present(ShipyardInfo info) => info.Wharf ? Wharves.Stands(info) : !info.OldChronian || Compat.Mods.OldChronian;
 
-        // The shipyards on the islands loaded now; they load and unload with their islands.
         internal static Shipyard[] Loaded() => UnityEngine.Object.FindObjectsOfType<Shipyard>();
 
         internal static ShipyardDocuments Documents(Shipyard yard)
@@ -895,10 +711,6 @@ namespace ShipwrightAndTransport
             return port ? port.GetPortName() : null;
         }
 
-        // Null for a shipyard Shipwright doesn't serve: one another mod adds near another port, or one a mod adds at a port
-        // with a vanilla shipyard (the user, 2026-10-28: "ignore modded shipyard, always use vanilla shipyard"; Better Ports'
-        // drydock at Fort Aestrin holds a whole second shipyard). Remembered per shipyard object, since the documents' look
-        // text asks every frame.
         private static readonly Dictionary<int, ShipyardInfo> known = new Dictionary<int, ShipyardInfo>();
 
         internal static ShipyardInfo InfoOf(Shipyard yard)
@@ -906,12 +718,9 @@ namespace ShipwrightAndTransport
             if (!yard) return null;
             int id = yard.GetInstanceID();
             if (known.TryGetValue(id, out var info)) return info;
-            // A trade office's wharf is known by its own documents, from EconomyOverhaul, never by the nearest port. Remembered as the
-            // others are: EconomyOverhaul makes a new yard object each time and destroys it when the wharf, its clerk or its island goes.
             info = Wharves.InfoOf(yard);
             if (info != null) { known[id] = info; return info; }
             info = ByName(PortOf(yard));
-            // Any other shipyard near a wharf's port is a mod's and isn't served (the game has none there).
             if (info != null && info.Wharf) info = null;
             if (info != null && !info.OldChronian && IsModded(yard.transform))
             {
@@ -924,9 +733,6 @@ namespace ShipwrightAndTransport
             return info;
         }
 
-        // The game's own shipyards are scene objects; a mod puts its own in with Instantiate, so it or a parent is named
-        // "(Clone)" (Better Ports: `drydock(Clone)/shipyard Aestrin long`). Old Chronian's Chronos yard, the only one at its
-        // port, is served whatever it is (decision 16).
         internal static bool IsModded(Transform yard)
         {
             for (var t = yard; t; t = t.parent)
@@ -936,7 +742,6 @@ namespace ShipwrightAndTransport
 
         internal static bool IsCloneName(string name) => name != null && name.EndsWith("(Clone)", StringComparison.Ordinal);
 
-        // Shipyard.boatsInTrigger (private): the boats in the shipyard area, as their root objects.
         private static AccessTools.FieldRef<Shipyard, List<GameObject>> boatsInTrigger;
         private static bool boatsInTriggerTried;
 
@@ -953,16 +758,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== Wharves ====
-
-    // EconomyOverhaul's trade office wharves (SPEC.md §5.12; that mod's WHARF_DRAFT.md): a pier with a shipyard it makes at three of
-    // the player's houses, at Oasis, Serpent Isle and Firefly Grotto. Shipwright stores and transports there, on paper only (the
-    // user's Q29: "Only paper transport and storage."); Shipyards.Table holds each as a shipyard that builds nothing. A wharf is
-    // bought during play and can be lost again (a bankruptcy, a lender takes the house, "Prepare to uninstall"), and its yard is made
-    // a while after its island loads and goes while no clerk works there, so what stands is asked of that mod's OfficeWharfApi again
-    // when it matters, never kept from the game's start: when a shipyard board opens (its pages are the only place wharves show), when
-    // a yard is met the first time (Shipyards.InfoOf), at the status key, and once a minute for a lost wharf's ships (the user,
-    // 2026-11-14, of a read once a second: "that too many"). Without that mod, or with one from before its wharves, none stands.
     internal static class Wharves
     {
         internal sealed class Stood { internal ShipyardInfo Info; internal int House; }
@@ -971,8 +766,6 @@ namespace ShipwrightAndTransport
         private static readonly List<Stood> standing = new List<Stood>();
         private static readonly HashSet<string> notKnown = new HashSet<string>();
 
-        // The standing wharves Shipwright knows, from EconomyOverhaul's houses and each one's port name: a wharf is known by its
-        // port (the table's wharf entries), so no house number is kept here. One at a port not in the table is left out and named.
         internal static List<Stood> Match(int[] houses, Func<int, string> portName, Action<int, string> unknown = null)
         {
             var list = new List<Stood>();
@@ -987,7 +780,6 @@ namespace ShipwrightAndTransport
             return list;
         }
 
-        // Asks EconomyOverhaul which wharves stand now: its Standing() and each one's Port(house).
         internal static void Refresh()
         {
             standing.Clear();
@@ -1006,7 +798,6 @@ namespace ShipwrightAndTransport
             return port ? port.GetPortName() : null;
         }
 
-        // As last read (Refresh).
         internal static bool Stands(ShipyardInfo info)
         {
             foreach (var wharf in standing)
@@ -1014,8 +805,6 @@ namespace ShipwrightAndTransport
             return false;
         }
 
-        // The wharf whose yard this is: the shipyard of its documents, which EconomyOverhaul gives (null until the island's scene has
-        // loaded, and while no clerk works there). Asked once per yard object (Shipyards.InfoOf remembers it), read afresh.
         internal static ShipyardInfo InfoOf(Shipyard yard)
         {
             Refresh();
@@ -1028,13 +817,6 @@ namespace ShipwrightAndTransport
             return null;
         }
 
-        // ---- A wharf lost ----
-
-        // The user (2026-11-14), asked what happens to the ships stored at a lost wharf or on their way to it: "Moved to the main
-        // shipyard" (free, with a notice: Oasis to Gold Rock City, Serpent Isle to Dragon Cliffs, Firefly Grotto to Fort Aestrin).
-        // EconomyOverhaul's answer reads "no wharf" too while it loads a save or prepares a new game, so a wharf counts as lost only
-        // when two of these checks (CheckEvery apart) find it missing, at least LostAfterSeconds apart, with play going on between
-        // them (Claude's numbers); a load, the menu or any other pause in the frames starts the count again.
         internal static float LostAfterSeconds = 30f;
         private static readonly Dictionary<string, float> missingSince = new Dictionary<string, float>();
         private static float nextCheck, lastTick;
@@ -1069,7 +851,6 @@ namespace ShipwrightAndTransport
             }
         }
 
-        // A stored ship or a booking that names the wharf: what MoveOut would change.
         internal static bool Holds(ShipwrightSave save, string wharf, double hours)
         {
             foreach (var record in save.stored)
@@ -1079,16 +860,9 @@ namespace ShipwrightAndTransport
             return false;
         }
 
-        // A transport (not a tow: its `from` is the tug's shipyard) booked from the wharf, its ship still there finding sailors.
         private static bool WaitsAt(TransportRecord transport, string wharf, double hours) =>
             !transport.tow && transport.from == wharf && hours < transport.departHour;
 
-        // The lost wharf's ships to its region's shipyard, as records only (a stored ship lies on the parking field wherever its
-        // shipyard is). Stored there: stored at the main shipyard from the day of the move, as the days at the wharf were free
-        // (Fees.FreeStorage; a day already later, a booking's, is kept). Bound for it, a transport or a tow: bound for the main
-        // shipyard, at the same hour. Waiting there for sailors: waiting at the main shipyard; if that is where it was going, the
-        // booking is done and it is stored there from the departure day (no fee is paid back, as a booking can't be cancelled).
-        // Gives the ships' save indices.
         internal static List<int> MoveOut(ShipwrightSave save, string wharf, string main, double hours)
         {
             var moved = new List<int>();
@@ -1115,15 +889,10 @@ namespace ShipwrightAndTransport
             return moved;
         }
 
-        // The scroll's three lines of 29 letters: one ship by her name (16 letters at most), more by their number.
         internal static string Moved(string ship, int count, string wharf, string main) =>
             (count == 1 ? ship : count + " ships") + " moved from\n" + wharf + " to\n" + main + " shipyard.";
     }
 
-    // ==== Ships ====
-
-    // A ship the player owns (§4.7), keyed by the save index of the SaveableObject on her root. Boat is null for a
-    // finished copy that has not been taken out yet (§7.3); Hull is the vanilla hull a copy was built from.
     internal sealed class OwnedShip
     {
         internal int Index;
@@ -1133,15 +902,10 @@ namespace ShipwrightAndTransport
         internal int Number;
         internal string Name;
         internal int Price;
-        internal bool IsCopy => CopyEngine.IsCopyIndex(Index);
     }
 
     internal static class Ships
     {
-        // Every ship the player owns: purchased (SaveableObject.extraSetting), a boat (BoatRefs), not a house, and not
-        // rented from EconomyOverhaul (decision 85; those go to `rented`), plus finished copies not taken out yet. Read
-        // from the save manager's registry, as the game's rescue does: the game switches ships beyond 10 km off, and a
-        // scene search skips them.
         internal static List<OwnedShip> Owned(List<PurchasableBoat> rented = null)
         {
             var ships = new List<OwnedShip>();
@@ -1169,7 +933,6 @@ namespace ShipwrightAndTransport
             return null;
         }
 
-        // Type, number, name and price of a ship. A copy takes her hull's type and her own number (decision 50).
         internal static OwnedShip Describe(int index, PurchasableBoat boat)
         {
             var ship = new OwnedShip { Index = index, Hull = index, Boat = boat, Number = 1 };
@@ -1193,7 +956,6 @@ namespace ShipwrightAndTransport
 
         internal static string NameOf(int index) => Describe(index, BoatOf(index)).Name;
 
-        // The live boat with this save index, switched on or off.
         internal static PurchasableBoat BoatOf(int index)
         {
             var manager = SaveLoadManager.instance;
@@ -1203,7 +965,6 @@ namespace ShipwrightAndTransport
             return objects[index].GetComponent<PurchasableBoat>();
         }
 
-        // The game's own ship of a vanilla hull (its save index is the hull's).
         internal static PurchasableBoat OriginalBoat(int hull) => BoatOf(hull);
 
         internal static int IndexOf(Component boat)
@@ -1212,7 +973,6 @@ namespace ShipwrightAndTransport
             return saveable ? saveable.sceneIndex : -1;
         }
 
-        // What the game knows of where she is (§4.7), and Shipwright's records.
         internal static ShipFacts Facts(OwnedShip ship, Shipyard here)
         {
             var facts = new ShipFacts();
@@ -1225,12 +985,11 @@ namespace ShipwrightAndTransport
                 facts.ArrivesDay = GameClock.DayOf(Transport.ExpectedArrival(transport));
                 facts.UnderTow = transport.tow;
             }
-            // A tow not picked up yet: she is still where she lies.
             else if (transport != null && transport.tow) facts.TowTo = transport.to;
             else if (stored != null || transport != null && transport.mode == 1)
             {
-                // A sailing ship waiting at the origin berth has no storage record; she reads as stored there, leaving.
                 facts.StoredAt = stored != null ? stored.shipyard : transport.from;
+                facts.Held = Storage.Held(stored);
                 if (transport != null)
                 {
                     facts.WaitingForSailors = true;
@@ -1245,7 +1004,6 @@ namespace ShipwrightAndTransport
             var mooring = boat.GetComponent<BoatMooringRopes>();
             if (mooring)
             {
-                // The ropes only: AnyRopeMoored() is also true when just the anchor is set.
                 if (mooring.ropes != null)
                     foreach (var rope in mooring.ropes)
                         if (rope && rope.IsMoored()) { facts.RopeTied = true; break; }
@@ -1260,15 +1018,12 @@ namespace ShipwrightAndTransport
             return facts;
         }
 
-        // The ship list of a shipyard (§5.3, decision 79): stored here, on the way here, in this shipyard's area, then
-        // the rest, each group by type and number.
         internal static List<KeyValuePair<OwnedShip, ShipFacts>> ListFor(string shipyard, Shipyard here)
         {
             var groups = new List<KeyValuePair<OwnedShip, ShipFacts>>[4];
             for (int i = 0; i < groups.Length; i++) groups[i] = new List<KeyValuePair<OwnedShip, ShipFacts>>();
             foreach (var ship in Owned())
             {
-                // An original trading in the fleet isn't listed (the user, 2026-11-14: "Can we just hide the original copy in storage UI").
                 if (Storage.Trading(Storage.RecordOf(ship.Index))) continue;
                 var facts = Facts(ship, here);
                 var where = Whereabouts.Decide(facts, shipyard);
@@ -1282,7 +1037,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Type names by save index (§4.7).
     internal static class ShipTypes
     {
         private static readonly Dictionary<int, string> ByIndex = new Dictionary<int, string>
@@ -1292,13 +1046,8 @@ namespace ShipwrightAndTransport
             { 187, "Chronian" }, { 192, "Caelanor" }, { 197, "Gallus" }, { 207, "Leopard" }, { 212, "Leopard rowboat" },
         };
 
-        // The eight vanilla hulls Shipwright can copy (§7).
         internal static readonly int[] VanillaHulls = { 10, 20, 30, 40, 50, 70, 80, 90 };
 
-        internal static bool IsVanillaHull(int index) => System.Array.IndexOf(VanillaHulls, index) >= 0;
-
-        // The Dinghies cutter takes the first free index, so it is known by its object name. Any other ship reads her root
-        // object's name without "BOAT " and "(n)": "BOAT MYSTERY (240)" is "Mystery".
         internal static string Name(int index, string objectName)
         {
             string clean = Clean(objectName);
@@ -1310,23 +1059,18 @@ namespace ShipwrightAndTransport
         internal static string Clean(string objectName) =>
             Regex.Replace(objectName ?? "", @"\(Clone\)|\(\d+\)", "").Replace("BOAT ", "").Trim();
 
-        // A name in capitals reads in sentence case, as EconomyOverhaul writes it: "GLORIANA" is "Gloriana".
         private static string SentenceCase(string name) =>
             name.Length > 1 && name.ToUpperInvariant() == name ? name.Substring(0, 1) + name.Substring(1).ToLowerInvariant() : name;
     }
 
-    // Names (decisions 48, 50; §5.9). The default is "Type #n": #1 is the ship from the game or a ship mod,
-    // Shipwright's copies count on from #2, and a number is never given twice. A typed name replaces the default.
     internal static class ShipNames
     {
         internal const int MaxLength = 16;
 
-        // The board fonts have glyphs for these only: letters, digits, space and ' - . &.
         internal static bool Allowed(char c) =>
             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
             c == ' ' || c == '\'' || c == '-' || c == '.' || c == '&';
 
-        // What a typed name keeps: the allowed characters, at most 16, without outer spaces. "" brings "Type #n" back.
         internal static string Clean(string typed)
         {
             if (string.IsNullOrEmpty(typed)) return "";
@@ -1352,7 +1096,6 @@ namespace ShipwrightAndTransport
             return typed.Length > 0 ? typed : Default(type, number);
         }
 
-        // Renaming is free, and two ships may share a name.
         internal static void SetTyped(ShipwrightSave save, int index, string typed)
         {
             string clean = Clean(typed);
@@ -1360,14 +1103,12 @@ namespace ShipwrightAndTransport
             if (clean.Length > 0) save.names.Add(new ShipName { saveIndex = index, typed = clean });
         }
 
-        // The number the next finished copy of a type gets, without giving it yet (the order page shows it).
         internal static int PeekNumber(ShipwrightSave save, string type)
         {
             var counter = save.typeNumbers.Find(c => c.type == type);
             return (counter == null || counter.last < 1 ? 1 : counter.last) + 1;
         }
 
-        // Gives the number for the next finished copy of a type, so a cancelled order uses none.
         internal static int NextNumber(ShipwrightSave save, string type)
         {
             var counter = save.typeNumbers.Find(c => c.type == type);
@@ -1377,34 +1118,27 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== Whereabouts ====
-
     internal enum Where { InShipyard, StoredHere, LeavingHere, ArrivingHere, StoredElsewhere, OnTheWay, TowBooked, Sunk, Moored, Anchored, AtSea }
 
-    // What is known of a ship's place. The game fills the first group; Shipwright's records fill the second from
-    // phase 1 on.
     internal struct ShipFacts
     {
-        internal bool InThisShipyard, Sunk, RopeTied, AnchorSet;
+        internal bool InThisShipyard, Sunk, RopeTied, AnchorSet, Held;
         internal string NearestPort;
         internal float NearestPortMiles;
 
-        internal string StoredAt;           // the shipyard she is stored at, or null
-        internal bool WaitingForSailors;    // stored, with a booked transport that has not left yet
-        internal string GoingTo;            // in transit: the destination shipyard, or null
+        internal string StoredAt;
+        internal bool WaitingForSailors;
+        internal string GoingTo;
         internal int LeavesDay, ArrivesDay;
-        internal bool UnderTow;             // in transit behind a tug
-        internal string TowTo;              // a tow booked, not picked up yet: its destination, or null
-        internal bool HeldUp;               // her sailing voyage hasn't gone on for a day (decision 98)
+        internal bool UnderTow;
+        internal string TowTo;
+        internal bool HeldUp;
     }
 
-    // Where a ship is (§4.7): the first rule that matches wins. `here` is the board's shipyard, or null.
     internal static class Whereabouts
     {
-        // Game miles (64.3 m each). The draft's 1 and 5 were too small: the docks stand 35–95 m from their port's position.
         internal const float MooredAtMiles = 30f, AnchoredNearMiles = 80f, AtSeaNearMiles = 1f;
 
-        // Decision 98: a sailing voyage that hasn't gone on for a day.
         internal const string HeldUp = "held up";
 
         internal static Where Decide(ShipFacts f, string here)
@@ -1421,8 +1155,6 @@ namespace ShipwrightAndTransport
             return Where.AtSea;
         }
 
-        // The ship page's line ("Moored: at Fort Aestrin"): its label and value blocks on the board. A ship stored here,
-        // leaving or arriving has the storage page instead.
         internal static string Line(Where where, ShipFacts f)
         {
             string label = Label(where, f), value = Value(where, f);
@@ -1434,7 +1166,7 @@ namespace ShipwrightAndTransport
             switch (where)
             {
                 case Where.InShipyard: case Where.Moored: return "Moored:";
-                case Where.StoredElsewhere: return "Stored:";
+                case Where.StoredElsewhere: return f.Held ? "Held:" : "Stored:";
                 case Where.OnTheWay: return f.UnderTow ? "Under tow:" : "On the way:";
                 case Where.TowBooked: return "Tow booked:";
                 case Where.Sunk: return "Sunk:";
@@ -1463,7 +1195,6 @@ namespace ShipwrightAndTransport
             }
         }
 
-        // The ship list's row note ("Brig #1  -  at Fort Aestrin"); a ship stored here has none.
         internal static string Note(Where where, ShipFacts f)
         {
             switch (where)
@@ -1471,7 +1202,8 @@ namespace ShipwrightAndTransport
                 case Where.InShipyard: return "in the shipyard";
                 case Where.LeavingHere: return f.HeldUp ? HeldUp : "leaves day " + f.LeavesDay;
                 case Where.ArrivingHere: return f.HeldUp ? HeldUp : "arrives day " + f.ArrivesDay;
-                case Where.StoredElsewhere: return f.WaitingForSailors ? "leaves day " + f.LeavesDay : "stored at " + f.StoredAt;
+                case Where.StoredHere: return f.Held ? "held for a trader" : "";
+                case Where.StoredElsewhere: return f.WaitingForSailors ? "leaves day " + f.LeavesDay : (f.Held ? "held at " : "stored at ") + f.StoredAt;
                 case Where.OnTheWay: return (f.UnderTow ? "under tow to " : "to ") + f.GoingTo + (f.HeldUp ? ", " + HeldUp : "");
                 case Where.TowBooked: return "tow to " + f.TowTo;
                 case Where.Sunk: return "sunk";
@@ -1485,10 +1217,6 @@ namespace ShipwrightAndTransport
         private static string AtOrNear(ShipFacts f) => (f.NearestPortMiles <= MooredAtMiles ? "at " : "near ") + f.NearestPort;
     }
 
-    // ==== Status ====
-
-    // The status key (Ctrl+F6): Shipwright's view of the player's ships, the shipyards and the fees, written to the
-    // BepInEx log for the phase 0 checks (§15.0).
     internal static class Status
     {
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
@@ -1502,6 +1230,8 @@ namespace ShipwrightAndTransport
                 if (State.Off) text.AppendLine("  OFF for this save: its Shipwright data is newer or unreadable (see the error logged when it loaded)");
                 text.Append("  rates:");
                 for (int i = 0; i < 4; i++) text.Append(' ').Append(Money.Short[i]).Append(' ').Append(Money.Rate(i).ToString("0.####", Invariant));
+                text.Append("; fee factors:");
+                for (int i = 0; i < 3; i++) text.Append(' ').Append(Storage.RegionNames[i]).Append(' ').Append(Storage.FeeFactor(i).ToString("0.####", Invariant));
                 text.AppendLine();
                 var rented = new List<PurchasableBoat>();
                 Wharves.Refresh();
@@ -1553,18 +1283,21 @@ namespace ShipwrightAndTransport
                 if (facts.AnchorSet) text.Append("; anchor set");
                 text.Append(']');
                 if (Compat.EconomyOverhaul.IsPledged(ship.Index)) text.Append(", pledged for a bottomry loan");
-                // Her cargo: as recorded at the store, or what is aboard her now.
                 var record = Storage.RecordOf(ship.Index);
                 if (Storage.Trading(record))
                     text.Append(", trading in EconomyOverhaul's fleet as trader ").Append(record.fleetTrader).Append(" (kept stored, off the ship list; its fleet reads ")
                         .Append(Compat.EconomyOverhaul.FleetKept(ship.Index)).Append(')');
+                if (Storage.Held(record))
+                    text.Append(", held for EconomyOverhaul's trader ").Append(record.heldFor).Append(" (its fee paid; its fleet reads ")
+                        .Append(Compat.EconomyOverhaul.FleetMoving(ship.Index)).Append(')');
                 int cargo = record != null ? record.cargoUnits : Storage.CargoValue(ship.Index);
                 int units = record != null ? Fees.StorageUnits(record.feeUnits, cargo) : Fees.StorageUnits(Fees.DailyUnits(ship.Price), cargo);
+                int region = record != null ? Storage.FleetRegion(Shipyards.ByName(record.shipyard)) : -1;
                 text.Append("; cargo worth ").Append(cargo).Append(" units");
                 if (record != null && Fees.FreeStorage(record.shipyard)) { text.AppendLine("; storage free at " + record.shipyard + "'s wharf (" + units + " units a day elsewhere)"); continue; }
                 text.Append("; storage ").Append(units).Append(" units a day = ");
                 for (int i = 0; i < 3; i++)
-                    text.Append(i > 0 ? ", " : "").Append(Fees.Coins(units, Money.Rate(i))).Append(' ').Append(Money.Short[i]);
+                    text.Append(i > 0 ? ", " : "").Append(Fees.Coins(units, Money.Rate(i) * Storage.FeeFactor(record != null ? region : i))).Append(' ').Append(Money.Short[i]);
                 text.AppendLine();
             }
             foreach (var boat in rented)
@@ -1579,40 +1312,25 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== SaveData ====
-
-    // Shipwright's records: one JSON string in GameState.modData (§4.4), written and read by SaveJson: public fields of
-    // values, arrays and lists, no dictionaries. Fields a save lacks keep their defaults, so an older save still reads.
     [Serializable]
     public sealed class ShipwrightSave
     {
         public int version = SaveCodec.CurrentVersion;
-        // Copy k gets the save-index block 1000 + 10k (§7.2); k is never reused.
         public int nextCopy = 1;
-        // The parking field in use: 0 the main field, 1 the backup (§5.6).
         public int parkingField;
-        // Per hull type, the last number given ("Sanbuq" -> 3). The ship from the game or a ship mod is #1.
         public List<TypeCounter> typeNumbers = new List<TypeCounter>();
-        // Typed names by save index. A ship without one shows "Type #n".
         public List<ShipName> names = new List<ShipName>();
         public List<StoredShip> stored = new List<StoredShip>();
         public List<TransportRecord> transports = new List<TransportRecord>();
         public List<CopyRecord> copies = new List<CopyRecord>();
         public List<OrderRecord> orders = new List<OrderRecord>();
         public List<PlateRecord> plates = new List<PlateRecord>();
-        // The regions whose shipyards were visited, bit r for Shipyard.region r (0 Al'Ankh, 1 Emerald, 2 Aestrin), for the
-        // plates' unlock (§9.10). A save from before it has none.
         public int visitedRegions;
-        // Decision 198 (a): each hull type's turning circle as her sailor measured it (Sailing.TurnCircle).
         public List<TurnCircleRecord> turnCircles = new List<TurnCircleRecord>();
-        // Each packed ship's rotation when its items were packed, by save index (Storage.cs, CacheFrames). cacheFramesKept is
-        // false in a save from before them (0.1.3 and earlier), whose packed ships are then marked unknown once.
         public List<CacheFrame> cacheFrames = new List<CacheFrame>();
         public bool cacheFramesKept;
     }
 
-    // A ship's rotation when the items aboard were packed into its cache (CacheFrames), x y z w of the quaternion. known is
-    // false for a ship a save from before these frames holds packed: its items come back as they did in 0.1.3.
     [Serializable]
     public sealed class CacheFrame
     {
@@ -1621,8 +1339,6 @@ namespace ShipwrightAndTransport
         public float x, y, z, w = 1f;
     }
 
-    // Decision 198 (a): a hull type's measured turning circle: the hull type (her rig descriptor, as her voyage's booking keeps it),
-    // and the radii of her tightest turns with the helm hard over (metres), turning toward the wind and away from it.
     [Serializable]
     public sealed class TurnCircleRecord
     {
@@ -1644,10 +1360,6 @@ namespace ShipwrightAndTransport
         public string typed = "";
     }
 
-    // A ship stored at a shipyard (§5). slot is her parking slot, or -1 for a finished copy never taken out (§7.3).
-    // feeUnits is her ship's daily fee in units; cargoUnits the value of the cargo packed with her at the store (§4.6, Fees),
-    // 0 for a copy just built. massLb and cargoLb (0.1.2): her own mass and her cargo's weight then (Weights), for her
-    // transport's speed; 0 in a record from before, and for a copy just built, which keeps the speed (Fees.LoadFactor).
     [Serializable]
     public sealed class StoredShip
     {
@@ -1659,25 +1371,10 @@ namespace ShipwrightAndTransport
         public int feeUnits;
         public int cargoUnits;
         public float massLb, cargoLb;
-        // An original trading in EconomyOverhaul's fleet (FLEET_ORIGINALS_DRAFT.md; the user, 2026-11-14): its trader id while it
-        // stays stored, hidden and off the ship list (FleetKeeping); 0: not trading. A record from before it reads 0.
         public int fleetTrader;
+        public int heldFor;
     }
 
-    // A booked transport (§6). The storage record stays at the origin until she arrives. orderedAt: the shipyard that booked
-    // her, her storage yard or another (SPEC.md §6); empty in a record from before it.
-    // A tow of a ship not stored (tow, SPEC.md §6; Tow in Transport.cs): from is the ordering yard, where the tug
-    // leaves at departHour; it reaches her at reachHour, waits a day, and picks her up once nobody is near (pickupHour, -1
-    // until then; nearHour is the last check that found the player near her after the day's wait); arriveHour is set again
-    // from the pickup. Both legs are paid in `currency`; towFee is paid back if she leaves her place at booking (atX, atZ,
-    // real coordinates: the floating origin's shift taken out). Her length and cargo (its value, and from 0.1.2 its weight
-    // with her own mass, for the tow leg's speed) are measured at booking.
-    // A sailing booking (mode 1; Sailing.cs, SAILING_TRANSPORT_DRAFT.md; mode 0 is paperwork, every tow and every booking of a save
-    // from before it): she leaves storage at the booking, waits moored at the origin berth (phase 0), sails (phase 1), lies moored
-    // at the destination (phase 2) until storeHour, and is stored there; lengthM and feeUnits carry her storage record's values
-    // across. goingOnHour: the last game hour her voyage went on (sailed or held getting somewhere, decision 233, or lay moored), -1 before it first did; a day without
-    // that is held up (decision 98, Transport.HeldUp). paperHour (decision 206): the game hour her held-up voyage went on paper
-    // (Transport.PaperArrival), -1 while it hasn't.
     [Serializable]
     public sealed class TransportRecord
     {
@@ -1697,8 +1394,6 @@ namespace ShipwrightAndTransport
         public double goingOnHour = -1, paperHour = -1;
     }
 
-    // A sailing booking's voyage (the prototype's TransportJob, in Shipwright's own JSON: doubles are written exactly, so the
-    // prototype's hexadecimal progress encoding isn't needed). Stable (unshifted) world coordinates throughout.
     [Serializable]
     public sealed class SailingJob
     {
@@ -1706,33 +1401,27 @@ namespace ShipwrightAndTransport
         public float[] routeX = new float[0], routeZ = new float[0];
         public int waypoint = 1, tack, revision;
         public bool departureComplete;
-        public bool unberthing;          // her lines are gone and she is still coming off the dock (decisions 110-111)
-        public bool toBerth;             // released by the shipyard, the tow still bringing her to her berth (decisions 114, 117)
+        public bool unberthing;
+        public bool toBerth;
         public double[] progressState;
         public float deployment = 1, savedSpeed, referenceWind;
         public string[] bodyPaths;
         public bool[] bodyKinematic;
-        // The destination berth once read from the live shipyard (berthKnown), until then the destination port.
         public float destinationX, destinationZ, dockHeading;
         public bool berthKnown;
         public int dockingPhase;
-        // The clock (D7): metres done along the route, the hour they were counted at, metres per game hour, the route's length.
         public double done, clockHour, speed, length;
-        // She reached the route's end far from the player and counts as moored there (D4).
         public bool onPaper;
-        // She is clear of her origin shipyard (its area and its release spot); until then it stays closed (decision 218).
         public bool leftOrigin;
-        // Kicia Bay's tow out of its channel is done (decision 220); never again for this voyage.
         public bool towedOut;
-        // Decision 222: her destination's anchor spot (stable metres) once chosen, and her stage there: 0 on her way to it, 1 at anchor
-        // (her harbour charted meanwhile), 2 weighed and sailing in.
         public bool anchorKnown;
         public float anchorX, anchorZ;
         public int anchorStage;
+#if SAILING
+        public string voyage = "";
+#endif
     }
 
-    // A built copy of a vanilla hull (§7). Its state is the game's own save data for its objects and items,
-    // BinaryFormatter'd to base64, kept here instead of in the vanilla save (§7.4).
     [Serializable]
     public sealed class CopyRecord
     {
@@ -1744,7 +1433,6 @@ namespace ShipwrightAndTransport
         public string items = "";
     }
 
-    // An order at a shipyard (§8). delivered counts logs, lumber, nails, wool, copper, iron.
     [Serializable]
     public sealed class OrderRecord
     {
@@ -1758,7 +1446,6 @@ namespace ShipwrightAndTransport
         public double readyHour = -1;
     }
 
-    // A name plate (§9, decision 91): what the plate prefab (650-655) can't hold, found by the plate's instanceId.
     [Serializable]
     public sealed class PlateRecord
     {
@@ -1766,7 +1453,6 @@ namespace ShipwrightAndTransport
         public string style = "", name = "", font = "";
         public int size = 10;
         public int shipIndex;
-        // The plate's size (0.1.6, B5; PlateData.Scales). A record from before 0.1.6 lacks it and keeps 1.
         public float scale = 1f;
     }
 
@@ -1776,8 +1462,6 @@ namespace ShipwrightAndTransport
 
         internal enum Kind { None, Readable, Newer, Unreadable }
 
-        // The version is read with a pattern before the records are parsed, so a newer save is recognised even when its
-        // records no longer fit this build.
         private static readonly Regex VersionField = new Regex("\"version\"\\s*:\\s*(-?\\d+)");
 
         internal static int PeekVersion(string json)
@@ -1795,9 +1479,6 @@ namespace ShipwrightAndTransport
             return version >= 1 ? Kind.Readable : Kind.Unreadable;
         }
 
-        // After parsing: missing lists become empty, and records that can't be right are dropped: a name without a ship
-        // or text, an earlier name for the same ship, a counter without a type. Of two counters for one type the higher
-        // stays, so no number is given twice. A second record for one ship keeps the later one.
         internal static ShipwrightSave Normalize(ShipwrightSave save)
         {
             if (save == null) return new ShipwrightSave();
@@ -1830,8 +1511,6 @@ namespace ShipwrightAndTransport
             if (save.nextCopy < 1) save.nextCopy = 1;
             if (save.parkingField != 0 && save.parkingField != 1) save.parkingField = 0;
             save.visitedRegions &= PlateRegions.AllRegions;
-            // A sailing booking can't sail without its voyage: it keeps the paperwork rules, which leave a ship that isn't
-            // stored where she is.
             foreach (var transport in save.transports)
             {
                 if (transport.mode != 1 || transport.job == null) { transport.mode = 0; transport.job = null; transport.phase = 0; continue; }
@@ -1865,11 +1544,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== SaveHooks ====
-
-    // The records of the game in play. Off: the save holds Shipwright data this build can't read (newer, or broken).
-    // That string is written back unchanged, and the mod's features stay off until another save loads or a new game
-    // starts (§4.4).
     internal static class State
     {
         internal const string Key = Plugin.Guid;
@@ -1886,7 +1560,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // DoSaveGame calls SaveModData just before it copies GameState.modData into the save.
     [HarmonyPatch(typeof(SaveLoadManager), nameof(SaveLoadManager.SaveModData))]
     internal static class SaveModDataPatch
     {
@@ -1902,7 +1575,6 @@ namespace ShipwrightAndTransport
                 State.Save.version = SaveCodec.CurrentVersion;
                 State.Save.cacheFramesKept = true;
                 Sailing.Voyages.CaptureForSave();
-                // Decision 198 (a): every hull type's measured turning circle.
                 State.Save.turnCircles = Sailing.TurnCircle.Capture();
                 CopyEngine.CaptureForSave();
                 string json = SaveJson.Write(State.Save);
@@ -1913,8 +1585,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // LoadGame replaces GameState.modData only when the save has mod data, so a save without any would inherit the
-    // previous game's records: they go first.
     [HarmonyPatch(typeof(SaveLoadManager), nameof(SaveLoadManager.LoadGame))]
     internal static class LoadGamePatch
     {
@@ -1927,20 +1597,16 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // LoadGame calls LoadModData at its very end, after the saved items are in place (§4.4). Plates find their records
-    // themselves, when they start.
     [HarmonyPatch(typeof(SaveLoadManager), nameof(SaveLoadManager.LoadModData))]
     internal static class LoadModDataPatch
     {
         private static void Postfix()
         {
             if (!Read()) return;
-            // LoadGame restored modData after the items: what needed the records happens now (§4.4).
             Run("restoring copies", CopyEngine.RestoreAll);
             Run("transport arrivals", () => Transport.Tick(true));
             Run("order completions", () => Orders.Tick(true));
             Run("sailing voyages", Sailing.Voyages.AfterLoad);
-            // Originals trading in the fleet: freed if EconomyOverhaul is gone; if its world isn't loaded yet, the next read decides.
             Run("trade fleet originals", FleetKeeping.Check);
             if (Log.Verbose) Run("crate check", () => Plugin.Instance.StartCoroutine(Storage.LogCratesAfterLoad()));
         }
@@ -1973,7 +1639,6 @@ namespace ShipwrightAndTransport
                     State.Save.cacheFramesKept = true;
                     if (unknown > 0) Log.Info("Packed items: this save is from before their rotation was kept; " + unknown + " packed ship(s) bring their items back as before.");
                 }
-                // Decision 198 (a): the hull types' turning circles this save remembers.
                 Sailing.TurnCircle.Restore(State.Save.turnCircles);
                 Log.Info("loaded (data version " + SaveCodec.PeekVersion(json) + ": " + State.Save.stored.Count + " stored, " +
                     State.Save.transports.Count + " in transport, " + State.Save.copies.Count + " copies, " + State.Save.orders.Count + " orders, " +
@@ -1990,7 +1655,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Statics survive a return to the menu, so a new game clears them and drops the key.
     [HarmonyPatch(typeof(StartMenu), "StartNewGame")]
     internal static class NewGamePatch
     {
@@ -2004,18 +1668,9 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== SaveJson ====
-
-    // Shipwright's own JSON for its records (§4.4). Unity's JsonUtility left out every list of the mod's classes in the
-    // game (0.1.2 saved only {"version":1,"nextCopy":2,"parkingField":0}), and it can't run outside Unity to be tested.
-    // This writes a record's public fields (numbers, bools, strings, arrays and lists of values or records) in the same
-    // shape, and reads them back: fields the text lacks keep their defaults, fields it has that the class doesn't are
-    // skipped. Bad text throws FormatException.
     internal static class SaveJson
     {
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-
-        // ---- Writing ----
 
         internal static string Write(object value)
         {
@@ -2079,11 +1734,8 @@ namespace ShipwrightAndTransport
             text.Append('"');
         }
 
-        // A record's public instance fields, in declaration order.
         private static IEnumerable<FieldInfo> Fields(Type type) =>
             type.GetFields(BindingFlags.Public | BindingFlags.Instance).Where(f => !f.IsInitOnly && !f.IsNotSerialized).OrderBy(f => f.MetadataToken);
-
-        // ---- Reading ----
 
         internal static T Read<T>(string json) where T : class
         {
@@ -2092,7 +1744,6 @@ namespace ShipwrightAndTransport
             return (T)Convert(node, typeof(T));
         }
 
-        // A number as written, kept as text until its field's type is known.
         private sealed class Number
         {
             internal readonly string Text;
@@ -2271,29 +1922,18 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== DocumentsPatches ====
-
-    // The shipyard documents (§5.1). Patches only: no component goes on the documents, because other mods clone them.
-    //   area empty:      left click and (R) open the Shipwright board
-    //   one ship:        left click is vanilla (the menu gains Store ship); (R) opens the board
-    //   two or more:     left click is vanilla "too many boats"; (R) opens the board
     internal static class Documents
     {
         internal static bool Serves(ShipyardDocuments documents) =>
             documents && documents.shipyard && !State.Off && !GameState.currentShipyard && Shipyards.InfoOf(documents.shipyard) != null;
     }
 
-    // Vanilla acts only with exactly one ship in the area; with none it does nothing, so the board opens instead.
     [HarmonyPatch(typeof(ShipyardDocuments), nameof(ShipyardDocuments.OnActivate))]
     internal static class DocumentsActivatePatch
     {
         private static bool Prefix(ShipyardDocuments __instance)
         {
-            // While the plate's size is previewed, the click brings the plate page back (even with a ship in the area).
             if (Board.ResumeFromPreview(__instance)) return false;
-            // A ship in a sailing transport's service never counts in the area (SailingPatches.ShipyardAreaPrefix); while one waits
-            // at the shipyard, comes in to its release spot or lies there, the shipyard admits no ship (decisions 106, 203, 218: the
-            // ship's Exit would put her onto the one in service).
             if (!Documents.Serves(__instance)) return true;
             int count = __instance.shipyard.GetBoatsInTriggerCount();
             if (count == 1)
@@ -2309,8 +1949,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // GoPointer sends alt clicks to the pointed-at button; ShipyardDocuments doesn't override OnAltActivate, so the base
-    // method is patched with a type check.
     [HarmonyPatch(typeof(GoPointerButton), nameof(GoPointerButton.OnAltActivate), new Type[0])]
     internal static class DocumentsAltActivatePatch
     {
@@ -2327,7 +1965,6 @@ namespace ShipwrightAndTransport
     [HarmonyPatch(typeof(ShipyardDocuments), "UpdateLookText")]
     internal static class DocumentsLookTextPatch
     {
-        // The game asks only while the documents are looked at: a shipyard visit for the plates (§9.10).
         private static void Postfix(ShipyardDocuments __instance)
         {
             PlateRegions.Visit(__instance.shipyard);
@@ -2338,13 +1975,10 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== Board ====
-
     internal enum BoardTab { Order, Ships }
 
     internal enum BoardList { Hulls, Ships, Destinations, Styles }
 
-    // A row of the board's left list: its text, its plate and what clicking it does.
     internal sealed class BoardItem
     {
         internal string Text;
@@ -2352,8 +1986,6 @@ namespace ShipwrightAndTransport
         internal Action Clicked;
     }
 
-    // The Shipwright board (§5.2): the port office mission board's look, with the tabs "order" and "ship list". It hangs
-    // on the camera like the vanilla board, never enters shipyard mode and never sets GameState.currentShipyard.
     internal sealed partial class Board : MonoBehaviour
     {
         internal static Board Instance;
@@ -2363,11 +1995,10 @@ namespace ShipwrightAndTransport
         private ShipyardInfo info;
         private Transform documents;
         private BoardPage page;
-        private BoardList list;
         private readonly List<BoardItem> items = new List<BoardItem>();
         private int picked = -1;
         private int listPage;
-        // The rows the list shows: 5, or all 6 for the plate styles (ShowList).
+        private bool rebuildingPlatePage;
         private int rowsShown = BoardParts.PagedRows;
         private Action view;
         private TextMesh title, hint;
@@ -2378,14 +2009,10 @@ namespace ShipwrightAndTransport
 
         internal static bool IsOpen => Instance && Instance.gameObject.activeSelf;
 
-        // Opened from the shipyard documents (§5.1), as MissionListUI.EnablePortMissionUI opens the vanilla board.
         internal static void Open(ShipyardDocuments documents)
         {
-            if (State.Off) { Notify.Show("Shipwright is off\nfor this save."); return; }
             var yard = documents ? documents.shipyard : null;
-            // Which trade office wharves stand, read once as the board opens: its pages list them (Shipyards.Present).
             Wharves.Refresh();
-            // Originals whose trader left the fleet come back on the list before it is drawn (FleetKeeping).
             FleetKeeping.Check();
             var info = Shipyards.InfoOf(yard);
             if (info == null || !Shipyards.Present(info) || IsOpen) return;
@@ -2413,14 +2040,10 @@ namespace ShipwrightAndTransport
             ShowShips(-1);
         }
 
-        // Closing: the list's close button, vanilla's own close paths (Esc, the inventory key, through
-        // DisablePortMissionUI), walking more than 4 m away, sleep and loading. A name being typed is saved first
-        // (decision 68). The tutorial hints are told it wasn't the mission board.
         internal static void Close(bool vanillaClosed = false)
         {
             if (!IsOpen) return;
             NameEditor.Commit();
-            // A size preview ends with the board: its plate goes, its parts come back for the next opening.
             Instance.EndPreview(false);
             Instance.gameObject.SetActive(false);
             Instance.page.Clear();
@@ -2447,13 +2070,8 @@ namespace ShipwrightAndTransport
             NameEditor.Update();
         }
 
-        // Shows the current list and page again, with fresh data.
         internal void Refresh() => view?.Invoke();
 
-        // ---- The list ----
-
-        // The tab labels sit at 78% of vanilla's size, raised a little; the active tab is lit, the other dark (§5.2).
-        // Chronos builds nothing, so it shows only "ship list".
         private void SetTabs(BoardTab active)
         {
             bool builds = info.Builds.Length > 0;
@@ -2471,11 +2089,8 @@ namespace ShipwrightAndTransport
             row.Button.Clicked = clicked;
         }
 
-        // Fills the five rows (the plate styles six, BoardParts.Rows); unused rows are hidden. Only the ship list pages,
-        // with the vanilla arrows and "page / pages" (§5.2).
         private void ShowList(BoardList kind, int selected, bool paging, string back, Action backClicked)
         {
-            list = kind;
             picked = selected;
             rowsShown = kind == BoardList.Styles && !paging ? parts.Rows.Length : BoardParts.PagedRows;
             int pages = Math.Max(1, (items.Count + BoardParts.PagedRows - 1) / BoardParts.PagedRows);
@@ -2521,8 +2136,6 @@ namespace ShipwrightAndTransport
             DrawRows();
         }
 
-        // ---- The page ----
-
         private void BeginPage(Action redraw)
         {
             EndPreview(true);
@@ -2535,8 +2148,6 @@ namespace ShipwrightAndTransport
             view = redraw;
         }
 
-        // A page title that is a name, with the rename hint under it (§5.9). Clicking the name starts typing; saving
-        // shows the new name at once, in the title and the row.
         private void NameTitle(Func<string> shown, Func<string> typed, Action<string> save)
         {
             titleText = shown;
@@ -2559,17 +2170,12 @@ namespace ShipwrightAndTransport
             if (hint) hint.text = typing ? "Enter saves, Esc cancels" : HintText;
         }
 
-        // ---- Vanilla close paths ----
-
-        // Esc / F10, the inventory key and the vanilla back button all call DisablePortMissionUI; it closes this board
-        // too. When vanilla closed (its cooldown can make it return early), only the board itself is hidden.
         [HarmonyPatch(typeof(MissionListUI), nameof(MissionListUI.DisablePortMissionUI))]
         internal static class VanillaClosePatch
         {
             private static void Postfix() { if (IsOpen) Close(vanillaClosed: !GameState.inPortMissionList); }
         }
 
-        // Loading closes the board before the world changes under it, and drops names typed on order pages.
         [HarmonyPatch(typeof(SaveLoadManager), nameof(SaveLoadManager.LoadGame))]
         internal static class LoadClosePatch
         {
@@ -2581,13 +2187,8 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== BoardPage ====
-
-    // Builds a page on the board's right parchment from copies of the vanilla texts, button and map (§10). Positions
-    // are local to `details UI`, where +x is screen-left; the numbers are the board logs' (assets/board/*.json).
     internal sealed partial class BoardPage
     {
-        // Text scales of the logs.
         internal static readonly Vector3 TitleScale = new Vector3(0.011122f, 0.013731f, 0.013731f);
         internal static readonly Vector3 LabelScale = new Vector3(0.008414f, 0.010388f, 0.010388f);
         internal static readonly Vector3 ValueScale = new Vector3(0.010388f, 0.010388f, 0.010388f);
@@ -2596,7 +2197,6 @@ namespace ShipwrightAndTransport
         internal static readonly Vector3 PriceLabelScale = new Vector3(0.0093f, 0.0104f, 0.0104f);
         internal static readonly Vector3 PriceScale = new Vector3(0.0125f, 0.0125f, 0.0125f);
 
-        // Columns, and the title with and without the rename hint (§5.9: pages with the hint sit 0.06 lower).
         internal const float Left = 0.676f, Right = -0.08f, TableAmount = -0.62f, Centre = -0.306f;
         internal static readonly Vector3 TitleHint = new Vector3(0f, 0.892f, 0.621f);
         internal static readonly Vector3 TitlePlain = new Vector3(0f, 0.851f, 0.621f);
@@ -2607,8 +2207,6 @@ namespace ShipwrightAndTransport
         internal const int AlignLeft = 0, AlignCenter = 1, AlignRight = 2;
 
         private readonly BoardParts parts;
-        // Materials the page made for itself (the route map's), destroyed with it: a page's objects take their materials'
-        // copies with them only as references (the code review, 2026-10-28: one was left behind at each transport page).
         private readonly List<Material> materials = new List<Material>();
 
         internal BoardPage(BoardParts parts) { this.parts = parts; }
@@ -2643,7 +2241,6 @@ namespace ShipwrightAndTransport
         internal TextMesh Hint(string text) =>
             Text(parts.Label, text, HintPosition, new Vector3(0.0068f, 0.0085f, 0.0085f), AnchorMiddleCenter, AlignCenter);
 
-        // A label / value / note block (§10.2): the label at y, the value 0.076 below, the note 0.074 below that.
         internal void Block(float x, float y, string label, string value, string note = null)
         {
             Text(parts.Label, label, new Vector3(x, y, 0.648f), LabelScale, AnchorMiddleLeft, AlignLeft);
@@ -2654,12 +2251,9 @@ namespace ShipwrightAndTransport
         internal TextMesh Small(string text, float x, float y, int anchor = AnchorMiddleLeft, int alignment = AlignLeft) =>
             Text(parts.Label, text, new Vector3(x, y, 0.648f), SmallScale, anchor, alignment);
 
-        // The italic lines of the transport and plate pages: "Distance:" style, at most 20 characters each.
         internal TextMesh Line(int index, string text) =>
             Text(parts.Note, text, new Vector3(Left, -0.473f - 0.089f * index, 0.648f), LineScale, AnchorMiddleLeft, AlignLeft);
 
-        // Building fee, remaining time, transport fee, plate price: label, amount and note on one centre line (decision 44).
-        // Returns the amount's text, for a page that changes it in place.
         internal TextMesh Fee(string label, string amount, string note)
         {
             Text(parts.PriceLabel, label, new Vector3(Centre, -0.205f, 0.6488f), PriceLabelScale, AnchorMiddleCenter, AlignCenter);
@@ -2668,7 +2262,6 @@ namespace ShipwrightAndTransport
             return shown;
         }
 
-        // A copy of the vanilla Accept button. count: the "0 / 1" plate, or null to hide it.
         internal BoardButton Button(string text, Vector3 position, Vector3 scale, Action clicked, string count = null)
         {
             var go = Object.Instantiate(parts.Accept, parts.PageRoot, false);
@@ -2693,7 +2286,6 @@ namespace ShipwrightAndTransport
 
         internal BoardButton MainButton(string text, Action clicked, string count = null) => Button(text, ButtonSpot, Vector3.one, clicked, count);
 
-        // A button's label changed in place (a confirm step, 0.1.6: no rebuild of the page for it).
         internal static void Relabel(BoardButton button, string text)
         {
             var label = button ? button.transform.parent.Find("text") : null;
@@ -2701,8 +2293,6 @@ namespace ShipwrightAndTransport
             if (mesh) mesh.text = text;
         }
 
-        // The plate behind the title while a name is typed: a copy of a list row's plate (§5.9), in a wrapper that turns
-        // the row's frame into the page's. Clickable while hidden, so clicking the name starts typing.
         internal MeshRenderer NameField(Action clicked)
         {
             var wrapper = new GameObject("shipwright name field") { layer = parts.PageRoot.gameObject.layer };
@@ -2723,9 +2313,6 @@ namespace ShipwrightAndTransport
             return renderer;
         }
 
-        // A copy of the list's page arrow (‹ or ›) on the page (the plate page's font size, §9.7). Its frame and the
-        // page's share the parents' turn, so a wrapper that undoes the page's scale (details UI 0.4098 × 0.27 × 0.27)
-        // keeps its vanilla shape, here at 70% (× `size`); the arrow is lowered by its plate's offset to centre it.
         internal BoardButton Arrow(BoardRow source, Vector3 position, Action clicked, float size = 1f)
         {
             var wrapper = new GameObject("shipwright arrow") { layer = parts.PageRoot.gameObject.layer };
@@ -2748,8 +2335,6 @@ namespace ShipwrightAndTransport
                 if (behaviour && behaviour.GetType().FullName == "cakeslice.Outline") Object.DestroyImmediate(behaviour);
         }
 
-        // The vanilla mission map with the route, as MissionDetailsUI.UpdateMap draws it: the ocean map when the ports are
-        // on different local maps, their local map when they share one, and "(map unavailable)" when there is no map.
         internal void RouteMap(Port origin, Port destination)
         {
             if (!origin || !destination) return;
@@ -2785,12 +2370,10 @@ namespace ShipwrightAndTransport
             map.SetActive(true);
         }
 
-        // A copy of the mission map showing `texture`, not active yet.
         private GameObject MapCopy(Texture texture)
         {
             var map = Object.Instantiate(parts.Map, parts.PageRoot, false);
             var renderer = map.GetComponent<Renderer>();
-            // As Renderer.material would make it: a copy of the map's material, kept to be destroyed with the page.
             var material = new Material(renderer.sharedMaterial);
             materials.Add(material);
             renderer.sharedMaterial = material;
@@ -2799,7 +2382,6 @@ namespace ShipwrightAndTransport
             return map;
         }
 
-        // The map quad as a picture frame (the plate page, §9.7): at its place and scale, its route children hidden.
         internal Renderer Picture(Vector3 position, Vector3 scale)
         {
             var map = Object.Instantiate(parts.Map, parts.PageRoot, false);
@@ -2813,8 +2395,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // Fits a list row's text to its plate: a row too long for its plate is set smaller (§5.2). TextMesh draws a font pixel
-    // as 0.1 units at character size 1.
     internal static class TextFit
     {
         internal static float Width(TextMesh mesh, string text)
@@ -2829,7 +2409,9 @@ namespace ShipwrightAndTransport
             return width * 0.1f * mesh.characterSize;
         }
 
-        // The plate's width along the text's x axis, in the text's parent frame.
+        internal static Vector3 Corner(Transform t, Bounds b, int i) => t.localPosition + t.localRotation * Vector3.Scale(t.localScale,
+            new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z));
+
         internal static float PlateWidth(Transform plate, MeshFilter filter, Transform text)
         {
             var mesh = filter ? filter.sharedMesh : null;
@@ -2839,9 +2421,7 @@ namespace ShipwrightAndTransport
             float min = float.MaxValue, max = float.MinValue;
             for (int i = 0; i < 8; i++)
             {
-                var corner = new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
-                Vector3 local = plate.localPosition + plate.localRotation * Vector3.Scale(plate.localScale, corner);
-                float along = Vector3.Dot(local, axis);
+                float along = Vector3.Dot(Corner(plate, b, i), axis);
                 min = Math.Min(min, along);
                 max = Math.Max(max, along);
             }
@@ -2862,10 +2442,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== BoardParts ====
-
-    // A button on the Shipwright board (§5.2). Clicking anything but the name field ends the typing and saves the name
-    // first (decision 68).
     internal sealed class BoardButton : GoPointerButton
     {
         internal Action Clicked;
@@ -2880,7 +2456,6 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // A row, tab or list button of the board: its trigger plate and its text.
     internal sealed class BoardRow
     {
         internal GameObject Root;
@@ -2890,32 +2465,21 @@ namespace ShipwrightAndTransport
         internal Vector3 TextScale;
     }
 
-    // Copies of the port office mission board's visual parts, under the mod's own root (§5.2). MissionListUI and
-    // MissionDetailsUI are singletons that set `instance` in Start, so only their visual children are copied, and the
-    // vanilla button scripts are replaced by the mod's own.
     internal sealed class BoardParts
     {
         internal GameObject Root;
         internal Transform List, Details, PageRoot;
-        // The vanilla list's five rows and a sixth, a copy of the fifth one step lower, where the page arrows sit: only a list
-        // that never pages shows it (the plate styles, six since round 7: "Six rows, one page").
         internal readonly BoardRow[] Rows = new BoardRow[6];
-        // The vanilla rows' step down the list (their y in `vanilla-mission-ui.json`: 0.1174, 0.0682, 0.0202, -0.0266,
-        // -0.0758; 0.0483 on average), and how many a paging list shows.
         internal const float RowStep = 0.0483f;
         internal const int PagedRows = 5;
         internal BoardRow OrderTab, ShipsTab, Back, Next, Previous;
         internal TextMesh PageCount;
-        // Prototypes inside `details UI`, kept hidden: every page is built from copies of them (§10.1).
         internal GameObject Title, Label, Value, PriceLabel, Price, Note, Coords, Accept, Map, RowPlate;
         internal Material Lit, Medium, Dark;
         internal Texture OceanMap, AlankhMap, EmeraldMap, MediMap, LagoonMap;
 
         internal static readonly string[] Copied = { "mission_list_UI_bg", "current mission buttons", "mission_details_UI_bg" };
 
-        // The vanilla list's own children and its page buttons', by their level24 names (`vanilla-mission-ui.json`). Another
-        // mod may move one (Mission Rework 1.0.4 moves `mission button (back)` from `page buttons` up to the list) or add its
-        // own (its "sort button"): the copy puts each vanilla part back where vanilla has it and drops the rest (§13).
         internal static readonly string[] ListParts =
             { "mission button", "mission button (1)", "mission button (2)", "mission button (3)", "mission button (4)", "page buttons" };
         internal static readonly string[] PageParts =
@@ -2926,8 +2490,6 @@ namespace ShipwrightAndTransport
 
         internal bool Alive => Root;
 
-        // The one lookup for the mission board's parts: the vanilla path, or else the part's name anywhere under `root`,
-        // wherever another mod moved it. A name may hold a '/' itself (`accept/cancel button`), which Find reads as a path.
         internal static Transform Part(Transform root, string path)
         {
             if (!root) return null;
@@ -2959,7 +2521,6 @@ namespace ShipwrightAndTransport
             }
         }
 
-        // The plate materials come from the vanilla tab buttons, the map textures from MissionDetailsUI.
         private void ReadVanilla(Transform vanilla, MissionDetailsUI details)
         {
             var worldTab = Part(Part(vanilla, "current mission buttons/page buttons/mission button (world"), "bg+trigger");
@@ -2982,8 +2543,6 @@ namespace ShipwrightAndTransport
             LagoonMap = GameAccess.Get<Texture>(details, "lagoonMap");
         }
 
-        // The board hangs where the vanilla board hangs: the camera's `mission UI anchor (PC)`, at the local transform the
-        // vanilla board takes there. It is never placed in the world.
         private void Copy(Transform vanilla, Transform anchor)
         {
             Root = new GameObject("Shipwright board") { layer = vanilla.gameObject.layer };
@@ -3000,16 +2559,12 @@ namespace ShipwrightAndTransport
                 copy.name = name;
                 copy.SetActive(true);
             }
-            // The vanilla buttons go, and the outlines their Start added: each new button adds its own.
             foreach (var behaviour in Root.GetComponentsInChildren<MonoBehaviour>(true))
-                if (behaviour is GoPointerButton || behaviour.GetType().FullName == "cakeslice.Outline")
+                if (behaviour && (behaviour is GoPointerButton || behaviour.GetType().FullName == "cakeslice.Outline"))
                     Object.DestroyImmediate(behaviour);
             RestoreList(Part(Root.transform, "current mission buttons"));
         }
 
-        // The copied list as vanilla lays it out: a page button another mod moved goes back into `page buttons` where it
-        // stands (a move that kept its place, as Mission Rework's, gets its vanilla local place back), and what other mods
-        // added is dropped. Their own code holds the vanilla objects, never these copies.
         private static void RestoreList(Transform list)
         {
             var pages = Part(list, "page buttons");
@@ -3037,7 +2592,6 @@ namespace ShipwrightAndTransport
         private void Wire()
         {
             List = Part(Root.transform, "current mission buttons");
-            // The sixth row: copied before any row gets its button, so the copy has none of its own yet.
             var fifth = Part(List, "mission button (4)");
             if (!fifth) throw new InvalidOperationException("a mission board button is missing");
             var sixth = Object.Instantiate(fifth.gameObject, List, false);
@@ -3053,8 +2607,6 @@ namespace ShipwrightAndTransport
             Previous = Row(Part(pages, "mission button (previous"));
             PageCount = Part(pages, "text (page count)").GetComponent<TextMesh>();
             RowPlate = Rows[0].Plate.gameObject;
-            // Copied as they were shown: the vanilla board hides them when it closes (Mission Rework the back button too,
-            // once it moved it out of `page buttons`). The rows, the order tab and the arrows are shown by each list.
             foreach (var shown in new[] { List.gameObject, pages.gameObject, ShipsTab.Root, Back.Root })
                 shown.SetActive(true);
 
@@ -3102,23 +2654,18 @@ namespace ShipwrightAndTransport
         }
     }
 
-    // ==== NameEditor ====
-
-    // Typing a ship's name on the board (§5.9). Input.inputString holds the typed characters with the keyboard layout and
-    // Shift applied; '\b' deletes, Enter saves, Esc cancels. While typing, the game's keys are off.
     internal static class NameEditor
     {
         internal static bool Typing { get; private set; }
-        // The frame Esc ended the typing: the pause menu and the inventory hotkeys skip it too.
         private static int escFrame = -1;
         private static string buffer = "";
         private static Action<string> save;
         private static Action redraw;
         private static float blinkTime;
+        private static bool caretDrawn;
 
-        internal static bool BlocksKeys => Typing || escFrame == Time.frameCount;
+        internal static bool BlocksKeys => Typing && Board.IsOpen || escFrame == Time.frameCount;
 
-        // The current typed name stays, with the caret at its end; an unnamed ship starts empty.
         internal static void Begin(string typed, Action<string> onSave, Action onRedraw)
         {
             Commit();
@@ -3127,13 +2674,14 @@ namespace ShipwrightAndTransport
             redraw = onRedraw;
             Typing = true;
             blinkTime = Time.unscaledTime;
+            caretDrawn = true;
             redraw?.Invoke();
         }
 
-        // The title while typing: the name so far and a blinking "_".
-        internal static string Shown => buffer + ((int)((Time.unscaledTime - blinkTime) * 2f) % 2 == 0 ? "_" : " ");
+        private static bool Caret => (int)((Time.unscaledTime - blinkTime) * 2f) % 2 == 0;
 
-        // Enter, a click elsewhere on the board, or closing it: saves. An empty name brings the number back.
+        internal static string Shown => buffer + (Caret ? "_" : " ");
+
         internal static void Commit()
         {
             if (!Typing) return;
@@ -3157,7 +2705,6 @@ namespace ShipwrightAndTransport
             onRedraw?.Invoke();
         }
 
-        // Called by the board every frame while it is open.
         internal static void Update()
         {
             if (!Typing) return;
@@ -3178,12 +2725,12 @@ namespace ShipwrightAndTransport
                 }
                 blinkTime = Time.unscaledTime;
             }
+            else if (Caret == caretDrawn) return;
+            caretDrawn = Caret;
             redraw?.Invoke();
         }
     }
 
-    // While a name is typed the game's keys are off (§5.9): GameInput's key reads return nothing, the scroll keys don't
-    // scroll, and the inventory hotkeys and the pause menu (raw key reads) skip their update.
     [HarmonyPatch(typeof(GameInput), nameof(GameInput.GetKey))]
     internal static class TypingGetKeyPatch
     {
@@ -3223,30 +2770,17 @@ namespace ShipwrightAndTransport
 
 namespace ShipwrightAndTransport.Compat
 {
-    // ==== Mods ====
 
-    // Other mods are found by BepInEx GUID and reflection, never by compile-time reference or a BepInDependency (§0,
-    // decision 90). Every lookup happens on first use, when all plugins are loaded; a missing mod or member just turns
-    // that piece of compatibility off.
     internal static class Mods
     {
         internal const string OldChronianGuid = "com.Aquilartz.OldChronian";
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string DinghiesGuid = "pr0skynesis.dinghies";
+        internal const string SwappableStaysailGuid = "DogEggz";
 
         internal static bool Installed(string guid) => Chainloader.PluginInfos.ContainsKey(guid);
         internal static bool OldChronian => Installed(OldChronianGuid);
 
-        // Other mods' types by full name, each found once a session. AccessTools.TypeByName walks every type of every loaded assembly
-        // on each call: 7-23 ms with the user's 80 mods (183 assemblies), and the same names were asked for at each of the eight
-        // templates, at each copy built and on the first frame of play (the performance review of 2026-11-14,
-        // outputs\shipwright_perf_review\REPORT.md, item 1). First the assembly named as the type's first namespace part (a mod's types
-        // live in its own DLL: "EconomyOverhaul.Rentals" in EconomyOverhaul), then one index of every loaded type, made on the first
-        // name not found that way. A name not found is looked for again only once another assembly that could hold a mod's types has
-        // loaded (an assembly a mod loads late), counted as it loads (AssemblyLoad). HarmonyX's patched methods don't count: on the
-        // game's Mono, MonoMod writes each as a real assembly named "DMDASM.<hash>.Cecil", not a dynamic one (746 by the start menu
-        // with the user's mods, measured 2026-11-15, outputs\shipwright_perf_review\runs\menu-with-20261115-001911). Counted, they sent
-        // a missing name through the whole index again after any mod's patch: 43 ms, where TypeByName's miss took about 20.
         private static readonly Dictionary<string, Type> types = new Dictionary<string, Type>();
         private static Dictionary<string, Assembly> assemblies;
         private static Dictionary<string, Type> allTypes;
@@ -3256,7 +2790,6 @@ namespace ShipwrightAndTransport.Compat
         {
             AppDomain.CurrentDomain.AssemblyLoad += (sender, e) =>
             {
-                // Any thread may load an assembly; an error here would fail that load, so none escapes (a name that can't be read counts).
                 try { if (MayHoldModTypes(e.LoadedAssembly.IsDynamic, e.LoadedAssembly.GetName().Name)) System.Threading.Interlocked.Increment(ref loads); }
                 catch (Exception) { System.Threading.Interlocked.Increment(ref loads); }
             };
@@ -3311,8 +2844,6 @@ namespace ShipwrightAndTransport.Compat
             return (Func<int, bool>)Delegate.CreateDelegate(typeof(Func<int, bool>), method);
         }
 
-        // A static method of another mod as a delegate of type T, found by its exact parameter types; null when it isn't there or
-        // its return type isn't T's.
         internal static T Static<T>(Type type, string methodName, params Type[] parameters) where T : Delegate
         {
             var method = type != null ? AccessTools.Method(type, methodName, parameters) : null;
@@ -3320,13 +2851,11 @@ namespace ShipwrightAndTransport.Compat
             return Delegate.CreateDelegate(typeof(T), method, false) as T;
         }
 
-        // Patches applied once the main scene loads, when every plugin is loaded.
         internal static void ApplyLatePatches(Harmony harmony)
         {
             EconomyOverhaul.PatchOwnShips(harmony);
             VirtualCrew.Apply(harmony);
 #if SAILING
-            // The sailing's own guard (Sailing.cs): Virtual Crew kept off a ship in service.
             VirtualCrew.KeepOffShipsInService(harmony);
 #endif
             Sailing.SailingPatches.HoldCustomIslandUnload(harmony);
@@ -3334,9 +2863,6 @@ namespace ShipwrightAndTransport.Compat
         }
     }
 
-    // EconomyOverhaul, the user's economy mod (§13). A rented ship has extraSetting set, so she would pass the owned
-    // test (decision 85); a pledged ship is collateral for a bottomry loan (decision 87); financed cargo refuses a sale (§5.10);
-    // its trade office's fleet takes a stored copy (§5.11).
     internal static class EconomyOverhaul
     {
         private static bool resolved, failed;
@@ -3348,16 +2874,12 @@ namespace ShipwrightAndTransport.Compat
         private static Func<int, int, string, string, int> fleetAdd;
         private static Func<GameObject, string> fleetSailRefusal;
         private static Func<int, int, string, string, int, int> fleetAddKept;
-        private static Func<int, int> fleetKept;
+        private static Func<int, int> fleetKept, fleetMoving;
+        private static Func<int, float> feeFactor;
         private static Func<int[]> wharfHouses;
         private static Func<int, int> wharfPort;
         private static Func<int, GameObject> wharfDocuments;
 
-        // The trade office's wharves (SPEC.md §5.12; EconomyOverhaul's WHARF_DRAFT.md §8.8): its public OfficeWharfApi, read by name
-        // as OfficeFleetApi is. Standing: the houses whose wharf stands now. Port: a standing wharf's port index, -1 for none.
-        // Documents: its yard's documents object, null until its island's scene has loaded and while no clerk works there. An
-        // EconomyOverhaul from before its wharves (1.2.0 and older) has no such type: no wharf stands. Asked often (Wharves), so
-        // these make no closure.
         private static bool WharvesKnown => wharfHouses != null && wharfPort != null && wharfDocuments != null;
         internal static int[] WharfHouses()
         {
@@ -3382,24 +2904,17 @@ namespace ShipwrightAndTransport.Compat
         internal static bool IsPledged(int saveIndex) { Resolve(); return Ask(isPledged, saveIndex); }
         internal static bool IsFinanced(int itemId) { Resolve(); return Ask(isFinanced, itemId); }
 
-        // The trade office's fleet (§5.11; EconomyOverhaul's TRADE_OFFICE_DRAFT.md §4.5): its public OfficeFleetApi, whose names that
-        // mod keeps stable. Refusal: why a ship of a hull can't join from a yard of a region (EconomyOverhaul's numbering, 0 Al'Ankh,
-        // 1 Emerald, 2 Aestrin), null when she can. RigOf: her rig as she stands, read off the parked ship (her hull's part options and
-        // her sails), null when it can't be read. Add: her trader id, or -1 (its refusals it shows itself).
         internal static bool FleetKnown { get { Resolve(); return FleetKnownResolved; } }
         internal static string FleetRefusal(int region, int hull) { Resolve(); return fleetRefusal == null ? "Not available" : Ask(() => fleetRefusal(region, hull), "Not available"); }
         internal static string FleetRig(GameObject boat) { Resolve(); return fleetRig == null ? null : Ask(() => fleetRig(boat), null); }
         internal static int FleetAdd(int region, int hull, string name, string rig) { Resolve(); return fleetAdd == null ? -1 : Ask(() => fleetAdd(region, hull, name, rig), -1); }
-        // SailRefusal (EconomyOverhaul from 2026-11-09; an older one lacks it, and its Add then takes any sail): why the parked ship's sails keep
-        // it out of the fleet (sails a trader can't draw, MoreSailwindSails' Fisherman sails), already in the scroll's two lines, else null.
         internal static string FleetSailRefusal(GameObject boat) { Resolve(); return fleetSailRefusal == null ? null : Ask(() => fleetSailRefusal(boat), null); }
-        // Originals in the fleet (FLEET_ORIGINALS_DRAFT.md; EconomyOverhaul from its build with them): AddKept adds a fleet ship that keeps
-        // the original's save index (its trader id, or -1); Kept reads 1 while a fleet ship keeps that original, 0 when none does, -1
-        // while that mod's world isn't loaded. Without EconomyOverhaul, or with one that lacks them, no fleet keeps an original: 0, so a
-        // ship marked trading is freed (the user's "Yes, build it" of that reading). A call that throws gives -1: nothing is freed on it.
         internal static bool KeptKnown { get { Resolve(); return FleetKnownResolved && fleetAddKept != null && fleetKept != null; } }
         internal static int FleetAddKept(int region, int hull, string name, string rig, int saveIndex) { Resolve(); return fleetAddKept == null ? -1 : Ask(() => fleetAddKept(region, hull, name, rig, saveIndex), -1); }
         internal static int FleetKept(int saveIndex) { Resolve(); return fleetKept == null ? 0 : Ask(() => fleetKept(saveIndex), -1); }
+        internal static bool MovingKnown { get { Resolve(); return fleetMoving != null; } }
+        internal static int FleetMoving(int saveIndex) { Resolve(); return fleetMoving == null ? 0 : Ask(() => fleetMoving(saveIndex), -1); }
+        internal static float FeeFactor(int region) { Resolve(); return feeFactor == null ? 1f : Ask(() => feeFactor(region), 1f); }
 
         private static void Resolve()
         {
@@ -3418,6 +2933,8 @@ namespace ShipwrightAndTransport.Compat
             fleetSailRefusal = Mods.Static<Func<GameObject, string>>(fleet, "SailRefusal", typeof(GameObject));
             fleetAddKept = Mods.Static<Func<int, int, string, string, int, int>>(fleet, "AddKept", typeof(int), typeof(int), typeof(string), typeof(string), typeof(int));
             fleetKept = Mods.Static<Func<int, int>>(fleet, "Kept", typeof(int));
+            fleetMoving = Mods.Static<Func<int, int>>(fleet, "Moving", typeof(int));
+            feeFactor = Mods.Static<Func<int, float>>(fleet, "FeeFactor", typeof(int));
             var wharf = Mods.TypeNamed("EconomyOverhaul.OfficeWharfApi");
             wharfHouses = Mods.Static<Func<int[]>>(wharf, "Standing");
             wharfPort = Mods.Static<Func<int, int>>(wharf, "Port", typeof(int));
@@ -3428,12 +2945,13 @@ namespace ShipwrightAndTransport.Compat
                 ". Financed cargo: " + (isFinanced != null ? "recognised" : "NOT recognised, so a sale can't refuse it and its loan stays open") +
                 ". Trade fleet: " + (FleetKnownResolved ? "recognised" : "NOT recognised, so no Add to trade fleet button") +
                 ". Originals in the fleet: " + (FleetKnownResolved && fleetAddKept != null && fleetKept != null ? "recognised" : "NOT recognised, so only copies join") +
+                ". Traders moving to a stored ship: " + (fleetMoving != null ? "recognised" : "NOT recognised, so none is held for them") +
+                ". The Dockmaster's cheaper fees: " + (feeFactor != null ? "recognised" : "NOT recognised, so every fee is whole") +
                 ". Office wharves: " + (WharvesKnown ? "recognised" : "NOT recognised (an EconomyOverhaul from before its wharves), so none is served") + ".");
         }
 
         private static bool FleetKnownResolved => fleetRefusal != null && fleetRig != null && fleetAdd != null;
 
-        // EconomyOverhaul 0.8.x: Bottomry.Seized(int) gives a ship's seized record (SeizedPledge), or null.
         internal static Func<int, object> SeizedQuery(Type bottomry)
         {
             var method = bottomry != null ? AccessTools.Method(bottomry, "Seized", new[] { typeof(int) }) : null;
@@ -3441,7 +2959,6 @@ namespace ShipwrightAndTransport.Compat
             return index => method.Invoke(null, new object[] { index });
         }
 
-        // Pledges.ShowSale(PurchasableBoat): her sale sign out while she isn't the player's, at her price.
         internal static Action<PurchasableBoat> ShowSaleAction(Type pledges)
         {
             var method = pledges != null ? AccessTools.Method(pledges, "ShowSale", new[] { typeof(PurchasableBoat) }) : null;
@@ -3449,12 +2966,6 @@ namespace ShipwrightAndTransport.Compat
             return boat => method.Invoke(null, new object[] { boat });
         }
 
-        // Code review R3: EconomyOverhaul's seizure wins over what Shipwright saved. It saves a seized ship as owned (its
-        // MarkOwnedForSave, so the game keeps her place, rig and damage) and hands her back after a load in its LoadModData
-        // postfix (Bottomry.Loaded). A copy's state is loaded a frame later (CopyEngine.LoadAfterStart), which made her the
-        // player's again, so once she is loaded what Loaded does for a seized ship is done for her: no longer the player's,
-        // no longer the ship the rescue reaches for, her sale sign out. (Its berth step never applies to a copy: it records
-        // berths only of ships not owned when a save loads.) True when she was handed back.
         internal static bool HandBackIfSeized(PurchasableBoat boat)
         {
             Resolve();
@@ -3476,9 +2987,13 @@ namespace ShipwrightAndTransport.Compat
             }
         }
 
-        private static bool Ask(Func<int, bool> query, int id) => query != null && Ask(() => query(id), false);
+        private static bool Ask(Func<int, bool> query, int id)
+        {
+            if (query == null) return false;
+            try { return query(id); }
+            catch (Exception e) { Failed(e); return false; }
+        }
 
-        // A call into EconomyOverhaul; what it throws is logged once and gives the fallback.
         private static T Ask<T>(Func<T> call, T fallback)
         {
             try { return call(); }
@@ -3492,9 +3007,6 @@ namespace ShipwrightAndTransport.Compat
             Log.Warn("Asking EconomyOverhaul failed: " + e.Message);
         }
 
-        // When EconomyOverhaul takes the ship the player is aboard, it puts the player aboard their nearest own ship,
-        // the nearest of Pledges.OwnShips(). A stored ship must never be that ship, or the player would land on the
-        // parking field (§13).
         internal static void PatchOwnShips(Harmony harmony)
         {
             if (!Mods.Installed(Mods.EconomyOverhaulGuid)) return;
@@ -3515,8 +3027,6 @@ namespace ShipwrightAndTransport.Compat
         }
     }
 
-    // Swappable Staysail 1.2.x: Store ship is hidden while its Sail Maker mode is on (§11). Found by its type alone:
-    // its plugin GUID is the bare "DogEggz".
     internal static class SwappableStaysail
     {
         private static bool resolved;
@@ -3533,6 +3043,8 @@ namespace ShipwrightAndTransport.Compat
                     var getter = type != null ? AccessTools.PropertyGetter(type, "Active") : null;
                     if (getter != null && getter.IsStatic && getter.ReturnType == typeof(bool))
                         active = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), getter);
+                    if (Mods.Installed(Mods.SwappableStaysailGuid))
+                        Log.Info("Swappable Staysail found. Its Sail Maker mode: " + (active != null ? "recognised" : "NOT recognised, so Store ship shows in it too") + ".");
                 }
                 try { return active != null && active(); }
                 catch { return false; }
@@ -3540,7 +3052,6 @@ namespace ShipwrightAndTransport.Compat
         }
     }
 
-    // Dinghies: a cutter stowed on a ship's davits (DinghiesScripts.Davits keeps her in its private `boat`).
     internal static class Dinghies
     {
         private static bool resolved;
@@ -3556,6 +3067,7 @@ namespace ShipwrightAndTransport.Compat
                     var type = Mods.TypeNamed("DinghiesScripts.Davits");
                     list = type != null ? AccessTools.Field(type, "list") : null;
                     boat = type != null ? AccessTools.Field(type, "boat") : null;
+                    Log.Info("Dinghies found. Cutters stowed on davits: " + (list != null && boat != null ? "recognised" : "NOT recognised, so a ship is stored with its cutter still on them") + ".");
                 }
             }
             if (list == null || boat == null || !ship) return false;
@@ -3577,12 +3089,7 @@ namespace ShipwrightAndTransport.Compat
 }
 
 #if !SAILING
-// ==== The release build's stand-in for the sailing transport ====
 
-// The sailing transport (Source\Sailing.cs) is left out of the release build (the user, 2026-11-08: "I don't want to release the
-// sailing part yet", by the csproj's Sailing switch). These are its entry points as the other files call them, answering as the
-// sailing does with [Sailing] Ships sail off: every transport and tow goes on paper, nothing waits at a berth, nothing sails. A save's
-// turning circles (written by a build with the sailing) are kept as they were. Built with -p:Sailing=true, Sailing.cs replaces this.
 namespace ShipwrightAndTransport.Sailing
 {
     internal static class Voyages
