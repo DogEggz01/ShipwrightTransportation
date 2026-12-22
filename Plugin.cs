@@ -23,7 +23,7 @@ namespace ShipwrightAndTransport
     [BepInIncompatibility(StorageGuid)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Guid = "DogEggz.ShipwrightTransport", PluginName = "Shipwright and Transport", Version = "0.2.4";
+        public const string Guid = "DogEggz.ShipwrightTransport", PluginName = "Shipwright and Transport", Version = "0.2.5";
         internal const string StorageGuid = "DogEggz.ShipwrightandStorage";
 
         internal static Plugin Instance;
@@ -2362,11 +2362,11 @@ namespace ShipwrightAndTransport
             var line = map.GetComponentInChildren<LineRenderer>(true);
             if (line && from && to)
             {
-                line.SetPosition(0, from.localPosition);
-                line.SetPosition(1, to.localPosition);
+                line.SetPosition(0, MapFit.Lifted(from.localPosition));
+                line.SetPosition(1, MapFit.Lifted(to.localPosition));
             }
             var marker = map.transform.Find("Line destination");
-            if (marker && to) marker.localPosition = to.localPosition;
+            if (marker && to) marker.localPosition = MapFit.Lifted(to.localPosition);
             map.SetActive(true);
         }
 
@@ -2442,7 +2442,16 @@ namespace ShipwrightAndTransport
         }
     }
 
-    internal sealed class BoardButton : GoPointerButton
+    internal abstract class QuietButton : GoPointerButton
+    {
+        public override void Start()
+        {
+            base.Start();
+            UpdateColor();
+        }
+    }
+
+    internal sealed class BoardButton : QuietButton
     {
         internal Action Clicked;
         internal bool KeepsTyping;
@@ -2453,6 +2462,14 @@ namespace ShipwrightAndTransport
             if (Clicked == null) return;
             try { Clicked(); }
             catch (Exception e) { Log.Error("Board button failed: " + e); }
+        }
+
+        public override void OnActivateHit(RaycastHit hit)
+        {
+            Physics.SyncTransforms();
+            if (!Physics.Raycast(hit.point + hit.normal * 0.1f, -hit.normal, out var now, 0.2f, 1 << gameObject.layer)) return;
+            var under = now.collider.GetComponent<BoardButton>();
+            if (under) under.Look(null);
         }
     }
 

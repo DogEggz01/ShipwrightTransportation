@@ -788,7 +788,7 @@ namespace ShipwrightAndTransport
         }
     }
 
-    internal sealed class MenuButton : GoPointerButton
+    internal sealed class MenuButton : QuietButton
     {
         internal Action Clicked;
 

@@ -215,7 +215,7 @@ namespace ShipwrightAndTransport
             if (!port) return 0;
             Vector3 d = port.transform.position - position;
             d.y = 0f;
-            return Miles.Round(d.magnitude, Miles.Timescale);
+            return Miles.Round(d.magnitude);
         }
 
         internal static string Refusal(PurchasableBoat boat)
@@ -503,18 +503,15 @@ namespace ShipwrightAndTransport
 
     internal static class Miles
     {
-        internal const float DefaultTimescale = 0.008f;
+        internal const float DefaultTimescale = 0.008f, MetresPerMile = 0.514444f / DefaultTimescale;
 
-        internal static float MetresPerMile(float initialTimescale) =>
-            0.514444f / (initialTimescale > 0f ? initialTimescale : DefaultTimescale);
-
-        internal static int Round(float metres, float initialTimescale)
+        internal static int Round(float metres)
         {
             float distance = metres / 100f;
-            return Fees.Round(distance * 100f / MetresPerMile(initialTimescale));
+            return Fees.Round(distance * 100f / MetresPerMile);
         }
 
-        internal static float Exact(float metres, float initialTimescale) => metres / MetresPerMile(initialTimescale);
+        internal static float Exact(float metres) => metres / MetresPerMile;
 
         internal static string Text(float miles)
         {
@@ -567,20 +564,18 @@ namespace ShipwrightAndTransport
             return -1;
         }
 
-        internal static float Timescale => Sun.sun ? Sun.sun.initialTimescale : DefaultTimescale;
-
         internal static float Flat(Vector3 a, Vector3 b)
         {
             float x = a.x - b.x, z = a.z - b.z;
             return Mathf.Sqrt(x * x + z * z);
         }
 
-        internal static float ExactBetween(Vector3 a, Vector3 b) => Exact(Flat(a, b), Timescale);
+        internal static float ExactBetween(Vector3 a, Vector3 b) => Exact(Flat(a, b));
 
         internal static int BetweenShipyards(string a, string b)
         {
             var portA = Ports.ByName(a); var portB = Ports.ByName(b);
-            return portA && portB ? Round(Flat(portA.transform.position, portB.transform.position), Timescale) : FromTable(a, b);
+            return portA && portB ? Round(Flat(portA.transform.position, portB.transform.position)) : FromTable(a, b);
         }
     }
 
@@ -825,7 +820,7 @@ namespace ShipwrightAndTransport
     internal sealed class MapFit
     {
         internal readonly double[] X, Y;
-        private const float MarkerZ = -0.0001f;
+        private const float MarkerZ = -0.005f;
 
         internal MapFit(double[] x, double[] y) { X = x; Y = y; }
 
@@ -866,7 +861,9 @@ namespace ShipwrightAndTransport
         internal Vector3 At(Vector3 real) =>
             new Vector3((float)(X[0] * real.x + X[1] * real.z + X[2]), (float)(Y[0] * real.x + Y[1] * real.z + Y[2]), MarkerZ);
 
-        internal Vector3 Marker(Port port) => port.oceanMapLocation ? port.oceanMapLocation.localPosition : At(Tow.Real(port.transform.position));
+        internal static Vector3 Lifted(Vector3 mark) => new Vector3(mark.x, mark.y, MarkerZ);
+
+        internal Vector3 Marker(Port port) => port.oceanMapLocation ? Lifted(port.oceanMapLocation.localPosition) : At(Tow.Real(port.transform.position));
     }
 
     internal static class MapClip
